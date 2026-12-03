@@ -70,6 +70,7 @@ Use **Settings → Machines** for failure details. A malformed response is **Inc
 App/                              SwiftUI presentation: queue sidebar, work area, prompt editor, browser, settings, theme
   RemoteRelay.swift               The relay Shepherdr Remote connects to: pairing, the queue for phones, their terminals and prompts
   RemoteSettings.swift            Settings → Remote
+  BrowserProfiles.swift           Browser profiles in WebKit: a data store per profile, the profile chip, Settings → Browser
   Compass.swift                   Compass: its agent, schedule, runs, page, actions and backup, and the page's bridge
   CompassViews.swift              The mode tabs, Compass's column and work area, and its welcome screen
   ReadinessMonitor.swift          Sleep, dark wakes and the network, for agents Shepherdr starts or prompts unattended
@@ -80,7 +81,7 @@ Sources/ShepherdrCore/
   Transport/                      CLI adapters, executable discovery, bounded process/stream transports, agent tools and mailbox, Compass's folder and Git
   DTO/                            JSON wire types, validation and domain mapping
   Domain/                         Machine, Workspace, Agent, lifecycle and failure models, project gathering, letters and machine lists, Compass's schedule, settings and actions, readiness to start agents, the GitHub inbox and its suggested order, how a Herdr tab lays out its panes and which shells show inside a session
-  Store/                          MainActor cluster state, local priorities, groups, project headings and holds, terminal connections, agent tools and mail, the GitHub inbox's repositories
+  Store/                          MainActor cluster state, local priorities, groups, project headings and holds, terminal connections, agent tools and mail, the GitHub inbox's repositories, browser profiles
   Resources/AgentTools/           The shepherdr command and skill installed on each machine
   Resources/Updater/              The script that replaces the app with a new release
   Resources/Compass/              Compass's contract, page template, starter prompt and permissions
@@ -99,6 +100,8 @@ scripts/make-header-masks.py       Prepares the header's masks and cleaned art (
 Compass's pure parts are in Core and tested there: `CompassSchedule` (run times and missed runs, with fixed clocks), `CompassConfig` (lenient, since agents edit it), `CompassAction` (the page's buttons), `CompassFolder` (the kit and the files by owner), `CompassRepository` (Git, tested with a real Git and a bare remote when Git is installed), and `Readiness` and `AgentStartup` (when an agent may start or get its first prompt, with fixed clocks). `CompassController` in the app follows the agent through each run; `ReadinessMonitor` feeds `Readiness` from macOS.
 
 `SessionLinks` (Core) relates sessions and the pull requests and issues they work on, many to many, from each session's resources, and the repository each session's folder is in (`FolderRepositories`, a short `sh` script run on each machine), so it can't disagree with them. `GitHubCache` keeps what GitHub and the machines answered, with when, in memory, and writes it to the user's caches folder once a minute and on quit; readers say how old an answer may be; `InboxAction` turns what it finds for an inbox item into its button. The GitHub inbox asks for everything in one GraphQL query through `gh api graphql`, with the searches as variables (`GitHubLookup.inboxQuery`), and parses the answer in Core (`GitHubLookup.parseInbox`). `GitHubInboxStore` keeps the followed repositories and what you've seen in user defaults, and `PullRequestOrder` suggests the order for its pull requests from their review state, checks, conflicts, size, age and stacking, with fixed clocks in its tests.
+
+Browser profiles: `BrowserProfileStore` (Core) keeps the profiles, each machine's default and Compass's choice in user defaults, and resolves which one a browser uses; a session's own choice is saved with its tabs in `SessionStateStore`. In the app, `BrowserStores` gives each profile a `WKWebsiteDataStore(forIdentifier:)` (macOS 14) and one `WKWebViewConfiguration`; the first profile keeps `WKWebsiteDataStore.default()`, so sign-ins made before profiles stay in it. A `SessionBrowser` has one profile, and every tab's web view comes from it, including the fresh one a tab makes after letting go of its page, so the session cache can't change a tab's profile. Changing a browser's profile moves all its tabs at once (`SessionBrowser.use`) and says so on screen. Removing a profile deletes its data store once its pages are gone, retrying while WebKit says it's in use; stores no profile uses are deleted at launch.
 
 `HerdrClient` exposes domain snapshots and the machine catalog. `HerdrTerminalClient` exposes live terminal connections, frames and input. `CLIHerdrClient` implements both; views never execute commands or decode JSON. Agent identity combines the machine profile and terminal ID, so identical pane IDs and names on different machines remain distinct. Native Unix-socket transport and event subscriptions can replace the CLI behind these boundaries.
 

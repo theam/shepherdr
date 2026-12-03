@@ -676,7 +676,7 @@ final class CompassController {
         } else {
             let bridge = bridge ?? CompassBridge(controller: self)
             self.bridge = bridge
-            let tab = BrowserTab(url: url, browser: browser, configuration: bridge.configuration)
+            let tab = BrowserTab(url: url, browser: browser, userContent: bridge.content)
             tab.isPinned = true
             tab.opensLink = { [weak self] url in self?.open(url) }
             pageTab = tab
@@ -883,24 +883,20 @@ final class CompassController {
 /// The page's way to Shepherdr. Its script runs in a world of its own, out of reach of the
 /// page's scripts, and only passes on clicks a person made on elements with `data-shepherdr`.
 /// It also shows what Shepherdr knows on the page: sessions' states, marks, sessions started.
+/// The page's tab carries it into whichever profile Compass's browser uses.
 @MainActor
 final class CompassBridge: NSObject, WKScriptMessageHandler {
     static let world = WKContentWorld.world(name: "shepherdr-compass")
     weak var controller: CompassController?
-    let configuration: WKWebViewConfiguration
+    let content = WKUserContentController()
     /// What the page was last given: the same again on every refresh would only wake its web process.
     private var applied: (page: ObjectIdentifier, json: String)?
 
     init(controller: CompassController) {
         self.controller = controller
-        configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = BrowserTab.configuration.websiteDataStore
-        configuration.applicationNameForUserAgent = BrowserTab.configuration.applicationNameForUserAgent
         super.init()
-        let content = WKUserContentController()
         content.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
         content.add(self, contentWorld: Self.world, name: "shepherdr")
-        configuration.userContentController = content
     }
 
     func apply(_ decorations: [String: Any], to webView: WKWebView, force: Bool = false) {

@@ -92,7 +92,7 @@ struct SessionView: View {
                 bottomBar
             }
         } browser: {
-            BrowserPanel(browser: workspace.browser)
+            BrowserPanel(browser: workspace.browser, profileMenu: model.browserProfileMenu(for: id))
         }
     }
 
@@ -206,11 +206,18 @@ struct SessionView: View {
                 .buttonStyle(ConsoleButtonStyle(tint: Theme.dim))
                 .help("Session details")
                 .popover(isPresented: $showDetails, arrowEdge: .bottom) {
-                    SessionDetails(context: context, cluster: model.cluster).frame(width: 320)
+                    SessionDetails(context: context, cluster: model.cluster, browserProfile: browserProfileLine).frame(width: 320)
                 }
         }
         .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
         .background(Theme.panel)
+    }
+
+    /// The browser's profile and why it's that one, when there is more than one.
+    private var browserProfileLine: String? {
+        guard model.browserProfiles.hasChoice else { return nil }
+        let source = model.browserProfileChoice(for: id) == nil ? "\(model.browserProfileOwner(of: id.machineID)) default" : "chosen for this session"
+        return "\(model.browserProfile(for: id).name) · \(source)"
     }
 
     private var locationLine: String {
@@ -377,9 +384,10 @@ struct SessionView: View {
             }
             .disabled(links == 0)
             let tabs = workspace.browser.tabs.count
+            let profile = model.browserProfiles.hasChoice ? " It uses the \(workspace.browser.profile.name) profile." : ""
             barToggle(compact ? (tabs > 0 ? "◫ \(tabs)" : "◫") : (tabs > 0 ? "◫ BROWSER \(tabs)" : "◫ BROWSER"),
                       active: workspace.browser.isVisible,
-                      help: "This session's browser (⌘B). Its tabs stay open while you work elsewhere.") {
+                      help: "This session's browser (⌘B). Its tabs stay open while you work elsewhere.\(profile)") {
                 model.toggleBrowser()
             }
         }
@@ -422,6 +430,7 @@ struct SessionView: View {
 private struct SessionDetails: View {
     let context: SessionContext
     let cluster: ClusterStore
+    let browserProfile: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -444,6 +453,7 @@ private struct SessionDetails: View {
             field("Machine", context.machine.machine.isLocal ? "Local" : "\(context.machine.machine.name) · \(context.machine.machine.target ?? "")")
             field("Herdr session", context.machine.machine.session)
             field("Terminal ID", context.target.terminalID)
+            if let browserProfile { field("Browser profile", browserProfile) }
             if let date = cluster.lastSuccess[context.machine.id] {
                 field("Last received", date.formatted(date: .abbreviated, time: .standard))
             }

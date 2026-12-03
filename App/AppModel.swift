@@ -159,17 +159,23 @@ struct SessionContext {
 }
 
 /// What a session keeps while you work elsewhere, and across restarts: its prompt editor, its
-/// browser tabs and the links collected from it.
+/// browser tabs and profile, and the links collected from it.
 @MainActor @Observable
 final class SessionWorkspace {
     /// The prompt editor is optional; the terminal is where you normally type.
     var isEditorOpen = false { didSet { if isEditorOpen != oldValue { save() } } }
-    let browser = SessionBrowser()
+    let browser: SessionBrowser
+    /// The browser profile chosen for this session instead of its machine's.
+    var browserProfileChoice: String? { didSet { if browserProfileChoice != oldValue { save() } } }
     /// Pull requests, issues and Claude artifacts the session linked to, newest first.
     private(set) var resources: [SessionResource] = []
     @ObservationIgnored private var persist: ((SessionStateStore.State) -> Void)?
 
-    init(restoring state: SessionStateStore.State = .init(), persist: ((SessionStateStore.State) -> Void)? = nil) {
+    /// - Parameter profile: the profile its browser starts in: the one chosen for it, or its machine's.
+    init(restoring state: SessionStateStore.State = .init(), profile: BrowserProfile = .standard,
+         persist: ((SessionStateStore.State) -> Void)? = nil) {
+        browser = SessionBrowser(profile: profile)
+        browserProfileChoice = state.browserProfile
         isEditorOpen = state.showsEditor
         // Older versions could keep a GitHub number twice, as a pull request and as an issue.
         resources = SessionResources.merge([], into: state.resources)
@@ -227,6 +233,7 @@ final class SessionWorkspace {
         state.showsBrowser = browser.isVisible
         state.showsEditor = isEditorOpen
         state.resources = resources
+        state.browserProfile = browserProfileChoice
         persist?(state)
     }
 }
@@ -311,7 +318,10 @@ final class AppModel {
     /// Created on first use and kept for the life of the app, so pages survive switching sessions.
     @ObservationIgnored private var workspaces: [Agent.ID: SessionWorkspace] = [:]
     /// The overview's browser, for pages that belong to no session, such as the guide. Not saved.
+    /// It uses This Mac's profile.
     let overviewBrowser = SessionBrowser()
+    /// The browser profiles, each machine's default and Compass's choice. Each session's own choice is kept with its tabs.
+    let browserProfiles = BrowserProfileStore()
     /// The terminal shown in the work area, for menu commands.
     var activeTerminal: TerminalStore?
 
@@ -382,6 +392,8 @@ final class AppModel {
         compass.model = self
         relay.model = self
         relations.onChange = { [weak self] in self?.settleStatuses() }
+        browserProfiles.onChange = { [weak self] in self?.applyBrowserProfiles() }
+        applyBrowserProfiles()
         presence.onChange { [weak self] onScreen in
             guard let self else { return }
             // A phone looking at the queue counts as being on screen.
@@ -429,9 +441,71 @@ final class AppModel {
 
     func workspace(for id: Agent.ID) -> SessionWorkspace {
         if let workspace = workspaces[id] { return workspace }
-        let workspace = SessionWorkspace(restoring: sessionStates.state(for: id), persist: persistence(for: id))
+        let state = sessionStates.state(for: id)
+        let workspace = SessionWorkspace(restoring: state, profile: browserProfiles.resolve(choice: state.browserProfile, machineID: id.machineID),
+                                         persist: persistence(for: id))
         workspaces[id] = workspace
         return workspace
+    }
+
+    // MARK: Browser profiles
+
+    /// The profile chosen for a session's browser instead of its machine's, without opening its workspace.
+    func browserProfileChoice(for id: Agent.ID) -> String? {
+        browserProfiles.profile(workspaces[id]?.browserProfileChoice ?? sessionStates.state(for: id).browserProfile)?.id
+    }
+
+    /// The profile a session's browser uses: the one chosen for it, else its machine's default.
+    func browserProfile(for id: Agent.ID) -> BrowserProfile {
+        browserProfiles.resolve(choice: browserProfileChoice(for: id), machineID: id.machineID)
+    }
+
+    /// Chooses a profile for a session's browser, or nil to follow its machine's default. Its tabs move to it.
+    func setBrowserProfile(_ choice: String?, for id: Agent.ID) {
+        let workspace = workspace(for: id)
+        workspace.browserProfileChoice = browserProfiles.profile(choice)?.id
+        workspace.browser.use(browserProfile(for: id))
+    }
+
+    /// The name of whose default a session follows unless it chose a profile, such as "Studio's".
+    func browserProfileOwner(of machineID: String) -> String {
+        guard let machine = cluster.machines.first(where: { $0.id == machineID })?.machine, !machine.isLocal else { return "This Mac's" }
+        return "\(machine.name)'s"
+    }
+
+    /// What a session browser's profile chip offers, when there is more than one profile.
+    func browserProfileMenu(for id: Agent.ID) -> BrowserProfileMenu? {
+        guard browserProfiles.hasChoice else { return nil }
+        return BrowserProfileMenu(owner: browserProfileOwner(of: id.machineID), inherited: browserProfiles.profile(forMachine: id.machineID),
+                                  profiles: browserProfiles.profiles, choice: browserProfileChoice(for: id)) { [weak self] choice in
+            self?.setBrowserProfile(choice, for: id)
+        }
+    }
+
+    /// What Compass's and the overview's profile chips offer. Compass chooses its own, like a session;
+    /// the overview follows This Mac's default.
+    func browserProfileMenu(forCompass: Bool) -> BrowserProfileMenu? {
+        guard browserProfiles.hasChoice else { return nil }
+        return BrowserProfileMenu(owner: "This Mac's", inherited: browserProfiles.profile(forMachine: Machine.local.id),
+                                  profiles: browserProfiles.profiles, choice: forCompass ? browserProfiles.compass : nil,
+                                  choose: forCompass ? { [weak self] in self?.browserProfiles.setCompassProfile($0) } : nil)
+    }
+
+    /// Moves every browser to the profile it should use now, after profiles or machines' changed.
+    /// Sessions whose browsers haven't opened yet start in theirs.
+    func applyBrowserProfiles() {
+        for (id, workspace) in workspaces { workspace.browser.use(browserProfile(for: id)) }
+        compass.browser.use(browserProfiles.compassProfile)
+        overviewBrowser.use(browserProfiles.profile(forMachine: Machine.local.id))
+    }
+
+    /// Removes a profile and deletes its data, once its browsers moved to the profiles they use now.
+    func removeBrowserProfile(_ profile: BrowserProfile) {
+        guard let removed = browserProfiles.remove(profile.id) else { return }
+        for workspace in workspaces.values where workspace.browserProfileChoice == removed.id { workspace.browserProfileChoice = nil }
+        sessionStates.forgetBrowserProfile(removed.id)
+        pageProbe.letGo(of: removed.id)
+        BrowserStores.deleteData(of: removed)
     }
 
     private func persistence(for id: Agent.ID) -> (SessionStateStore.State) -> Void {
@@ -947,7 +1021,7 @@ final class AppModel {
                 break
             }
         }
-        let page = await pageProbe.load(resource.url)
+        let page = await pageProbe.load(resource.url, in: browserProfile(for: id))
         // A page an agent pinned stays whatever it answers: its server may be down, or the page private.
         if resource.kind == .link {
             let loaded = page.status.map { (200..<400).contains($0) } ?? false
@@ -957,7 +1031,8 @@ final class AppModel {
         }
         if page.hostMissing || page.status == 404 || page.status == 410 || page.title.map(ResourceTitles.isNotFoundPage) == true {
             // GitHub answers 404 for private repositories to visitors who aren't signed in.
-            if resource.github != nil, !(await PageProbe.isSignedIntoGitHub()) { return }
+            // The profile again: it may have been removed meanwhile.
+            if resource.github != nil, !(await PageProbe.isSignedIntoGitHub(browserProfile(for: id))) { return }
             workspace.update(resource.key) { $0.missing() }
             return
         }
