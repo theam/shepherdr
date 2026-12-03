@@ -62,12 +62,12 @@ Prefer to build it yourself? `open Shepherdr.xcodeproj` and hit **⌘R**. More i
 
 ## Other similar projects worth exploring
 
-Shepherdr is one take among several. Warp and Superset are the ones I used the most before spawning it, and herdrm and herdr-GPUI are fellow Herdr clients. If Shepherdr isn't yours, these are worth a look:
+Shepherdr is one take among several. Warp and Superset are the ones I used the most before spawning it, and herdrm and sheprd are fellow Herdr clients. If Shepherdr isn't yours, these are worth a look:
 
 - [Warp](https://www.warp.dev): the agentic development environment, a modern terminal built for coding with agents, whether Warp's own or Claude Code and Codex.
 - [Superset](https://superset.sh) ([source](https://github.com/superset-sh/superset)): an agentic IDE that runs a fleet of CLI coding agents in parallel, each task in its own Git worktree.
 - [herdrm](https://github.com/missuo/herdrm): a native macOS console for Herdr, with all your coding agents and their live terminals, across devices.
-- [herdr-GPUI](https://github.com/penso/herdr-gpui): a native Herdr client for macOS, Linux and Windows, built with Rust and GPUI, covering terminal sessions, workspaces, Git worktrees and agent activity.
+- [sheprd](https://sheprd.org) ([source](https://github.com/sheprd-labs/sheprd)), formerly herdr-GPUI: a native Herdr client for macOS, Linux and Windows, built with Rust and GPUI, covering terminal sessions, workspaces, Git worktrees, pull requests and issues, and agent activity across machines.
 
 ## The fine print
 
