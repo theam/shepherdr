@@ -511,6 +511,7 @@ private struct SessionRowView: View {
         waitMenu
         Divider()
         CopyPaneMenu(paneID: row.agent.paneID, workspace: row.workspace, machine: model.machine(for: row.id))
+        if let profiles = model.browserProfileMenu(for: row.id) { BrowserProfileSubmenu(menu: profiles) }
         Divider()
         Button("Close Session…") { model.requestClose(row.id) }.disabled(row.isStale)
     }

@@ -1,5 +1,26 @@
 # Verification
 
+## Browser profiles (unreleased)
+
+Validated on 2026-12-01 on macOS 26.6.2 with Xcode 27 / Swift 6.4 and Herdr 0.9.5:
+
+- `swift test`: **377 tests passed**, 10 of them new in `BrowserProfileTests`, and the 10 terminal UI tests. The new tests cover:
+  - The first profile keeping WebKit's default store, each machine's default, a session's own choice, and Compass following This Mac.
+  - Names kept apart, and removal sending machines, Compass and sessions back.
+  - Saving, and dropping saved profiles WebKit can't use: an all-zero UUID, duplicates.
+  - Data stores no profile uses, a session's choice surviving a Herdr restart, and session states saved before there were profiles.
+- **End to end,** with a scratch copy of the app, with its own bundle ID, defaults and WebKit storage, in a scratch home against a Herdr 0.9.5 server of its own. Two stand-in Claude Code sessions each had a browser tab on a local page that prints its cookies. A hook kept the copy's windows below every other window, blocked activation, drove menus and clicks inside the app, and read each page's cookies through its JavaScript.
+  - With one profile, no ◐ shows. A cookie set in a session's page went to the default store.
+  - In **Settings → Browser**: **Add Profile**, then Default renamed to Work and the new profile to Personal, and This Mac set to Personal. The open session's tab moved at once: ◐ Personal at the left of the address, the line "Moved from the Work profile to Personal…", and the page loaded again without Work's cookie.
+  - The second session, on This Mac too, opened in Personal and saw Personal's cookie. Choosing Work from its ◐ menu moved it to Work's cookie. The queue's **Browser Profile** submenu showed the choice and changed it.
+  - After a relaunch, each session came back in its profile: the one following This Mac in Personal, the one with its own choice in Work.
+  - A data store left on disk without its profile, as when a page still held it at removal, was deleted at the next launch, and the machine that used it fell back to the first profile.
+- **Settings only manages profiles and each machine's default,** revised on 2026-12-03: Compass now chooses its own profile from its ◐, like a session, instead of in Settings. `swift test` passed again (377 tests). In the scratch copy, **Settings → Browser** showed only **Profiles** and **Default profile of each machine**: Personal said "default of This Mac", and the first profile showed a lock instead of a trash button.
+- **WebKit's removal,** in a separate scratch app: a store made with `WKWebsiteDataStore(forIdentifier:)` kept its own cookie and refused removal while a page used it ("Data store is in use"). It was removed one second after the page and its configuration were released, with its folder and identifier gone.
+- **Not checked by hand:**
+  - The trash button and its confirmation. Synthetic clicks didn't reach those buttons, and SwiftUI doesn't show the dialog while the app isn't active, which the test copy never was. Removal's effects were checked through the unit tests and the clean-up at launch.
+  - Compass's browser with a profile of its own (Compass wasn't set up in the scratch home), a tab letting go of its page under memory pressure, pages opened as windows, remote machines, and real sign-ins to GitHub or claude.ai.
+
 ## Opening files from agents, the address field, New Session and the Herdr update offer (unreleased)
 
 Validated on 2026-11-06 on macOS 26.6.2 with Xcode 27 / Swift 6.4 and Herdr 0.9.3:

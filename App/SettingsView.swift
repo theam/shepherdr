@@ -6,19 +6,26 @@ import ShepherdrTerminalUI
 /// Machines change rarely, so they live here rather than in the main window.
 struct SettingsView: View {
     @Bindable var model: AppModel
+    /// The tab on show, which other places can pick before opening Settings.
+    @AppStorage(Self.tabKey) private var tab = Tab.general.rawValue
+
+    static let tabKey = "settingsTab"
+    enum Tab: String { case general, machines, agents, browser, compass, remote }
 
     var body: some View {
-        TabView {
+        TabView(selection: $tab) {
             GeneralSettings(updates: model.updates)
-                .tabItem { Label("General", systemImage: "slider.horizontal.3") }
+                .tabItem { Label("General", systemImage: "slider.horizontal.3") }.tag(Tab.general.rawValue)
             MachineSettings(model: model)
-                .tabItem { Label("Machines", systemImage: "server.rack") }
+                .tabItem { Label("Machines", systemImage: "server.rack") }.tag(Tab.machines.rawValue)
             AgentSettings(model: model)
-                .tabItem { Label("Agents", systemImage: "envelope") }
+                .tabItem { Label("Agents", systemImage: "envelope") }.tag(Tab.agents.rawValue)
+            BrowserSettings(model: model)
+                .tabItem { Label("Browser", systemImage: "globe") }.tag(Tab.browser.rawValue)
             CompassSettings(model: model, compass: model.compass)
-                .tabItem { Label("Compass", systemImage: "safari") }
+                .tabItem { Label("Compass", systemImage: "safari") }.tag(Tab.compass.rawValue)
             RemoteSettings(relay: model.relay)
-                .tabItem { Label("Remote", systemImage: "iphone") }
+                .tabItem { Label("Remote", systemImage: "iphone") }.tag(Tab.remote.rawValue)
         }
         .frame(width: 580, height: 520)
         .preferredColorScheme(.dark)

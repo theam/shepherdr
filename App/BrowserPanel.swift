@@ -5,14 +5,43 @@ import ShepherdrCore
 
 /// A session's own browser. Its tabs stay open, scrolled and signed in while you move between
 /// sessions. Links clicked in the terminal open here; ⌘-click opens the default browser instead,
-/// as Slack's links always do.
+/// as Slack's links always do. Its pages use one browser profile's cookies and sign-ins.
 @MainActor @Observable
 final class SessionBrowser {
     private(set) var tabs: [BrowserTab] = []
     var selectedID: BrowserTab.ID? { didSet { if selectedID != oldValue { changed() } } }
     var isVisible = false { didSet { if isVisible != oldValue { changed() } } }
+    /// The profile its pages use.
+    private(set) var profile: BrowserProfile
+    /// What its pages start from: the profile's data store and settings.
+    @ObservationIgnored private(set) var configuration: WKWebViewConfiguration
+    /// Says that the tabs moved to another profile, until you dismiss it.
+    var profileNotice: String?
     /// Called whenever the tabs, their pages, the selection or the visibility change, to save them.
     @ObservationIgnored var onChange: (() -> Void)?
+
+    init(profile: BrowserProfile = .standard) {
+        self.profile = profile
+        configuration = BrowserStores.configuration(for: profile)
+    }
+
+    /// Moves every tab to another profile, as when you choose one for the session or its machine's
+    /// changes, and says so. Each page loads again with that profile's sign-ins: the one on screen
+    /// now, the others when shown. A tab never changes profile any other way: one that let go of
+    /// its page loads it again in the profile it had.
+    func use(_ profile: BrowserProfile) {
+        guard profile.id != self.profile.id else {
+            // Renamed, perhaps.
+            if profile != self.profile { self.profile = profile }
+            return
+        }
+        let previous = self.profile
+        self.profile = profile
+        configuration = BrowserStores.configuration(for: profile)
+        guard !tabs.isEmpty else { return }
+        tabs.forEach { $0.move(to: configuration) }
+        profileNotice = "Moved from the \(previous.name) profile to \(profile.name): pages load again with its sign-ins."
+    }
 
     var selected: BrowserTab? { tabs.first { $0.id == selectedID } ?? tabs.last }
 
@@ -102,6 +131,8 @@ enum LocalPage {
     }
 }
 
+/// A tab of a session's browser. Its web view, and the one that replaces it when it lets go of
+/// its page, use its browser's profile, until the browser moves every tab to another.
 @MainActor @Observable
 final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
     let id = UUID()
@@ -116,7 +147,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     private(set) var canGoForward = false
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private weak var browser: SessionBrowser?
-    @ObservationIgnored private let configuration: WKWebViewConfiguration
+    @ObservationIgnored private var configuration: WKWebViewConfiguration
+    /// Its web view comes from its browser's profile, rather than from WebKit for a page's new
+    /// window, which has to stay as it is to keep talking to the page that opened it.
+    @ObservationIgnored private var isStandard: Bool
+    /// Scripts of its own, such as Compass's bridge, that every web view it makes gets.
+    @ObservationIgnored private let userContent: WKUserContentController?
     /// Whether its web view holds a page: not a tab waiting to load, nor an empty one.
     @ObservationIgnored private(set) var holdsPage = false
     /// On screen now, and when it last was, or was opened if it never was.
@@ -128,24 +164,35 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// which stays put while its links open in tabs of their own.
     @ObservationIgnored var opensLink: ((URL) -> Void)?
 
-    /// Shared by every session: one persistent cookie store, so signing in once is enough.
-    static let configuration: WKWebViewConfiguration = {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .default()
-        // Identify as Safari: some sign-in pages refuse browsers they do not recognize.
-        configuration.applicationNameForUserAgent = "Version/26.0 Safari/605.1.15"
-        configuration.preferences.isElementFullscreenEnabled = true
-        return configuration
-    }()
+    /// A tab in its browser's profile, with scripts of its own if given.
+    convenience init(url: URL?, browser: SessionBrowser, userContent: WKUserContentController? = nil, loadsNow: Bool = true) {
+        self.init(url: url, browser: browser, configuration: Self.configuration(from: browser.configuration, userContent: userContent),
+                  userContent: userContent, isStandard: true, loadsNow: loadsNow)
+    }
 
-    init(url: URL?, browser: SessionBrowser, configuration: WKWebViewConfiguration = BrowserTab.configuration, loadsNow: Bool = true) {
+    /// A page's new window, in the web view WebKit configured for it, with its opener's profile.
+    convenience init(window configuration: WKWebViewConfiguration, browser: SessionBrowser) {
+        self.init(url: nil, browser: browser, configuration: configuration, userContent: nil, isStandard: false, loadsNow: false)
+    }
+
+    private init(url: URL?, browser: SessionBrowser, configuration: WKWebViewConfiguration, userContent: WKUserContentController?,
+                 isStandard: Bool, loadsNow: Bool) {
         webView = WKWebView(frame: .zero, configuration: configuration)
         self.configuration = configuration
+        self.userContent = userContent
+        self.isStandard = isStandard
         self.browser = browser
         self.url = url
         super.init()
         attach(webView)
         if let url { if loadsNow { load(url) } else { pending = url } }
+    }
+
+    /// A profile's configuration, with the tab's own scripts if it has any.
+    private static func configuration(from base: WKWebViewConfiguration, userContent: WKUserContentController?) -> WKWebViewConfiguration {
+        guard let userContent, let configuration = base.copy() as? WKWebViewConfiguration else { return base }
+        configuration.userContentController = userContent
+        return configuration
     }
 
     /// Becomes the web view's delegate and follows its title, address, loading and history.
@@ -171,7 +218,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     /// Whether the tab may let go of its page while out of sight. Compass's page and pages
     /// opened as another page's window keep theirs, and so does a page still loading.
-    var canUnload: Bool { !isPinned && opensLink == nil && configuration === Self.configuration && !isLoading }
+    var canUnload: Bool { !isPinned && opensLink == nil && isStandard && !isLoading }
 
     /// The tab is on screen, or has just left it.
     func shown(_ isShown: Bool) {
@@ -192,6 +239,25 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         canGoBack = false
         canGoForward = false
         pending = address
+    }
+
+    /// Moves the tab to another profile: a fresh web view of that profile loads the same address,
+    /// now if the tab is on screen, else when it is shown. As when it lets go of its page, its
+    /// scroll position, history and anything typed are lost; a page's new window also loses the
+    /// page that opened it.
+    func move(to profileConfiguration: WKWebViewConfiguration) {
+        let address = url
+        tearDown()
+        configuration = Self.configuration(from: profileConfiguration, userContent: userContent)
+        isStandard = true
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        attach(webView)
+        holdsPage = false
+        isLoading = false
+        canGoBack = false
+        canGoForward = false
+        pending = address
+        if isShown { activate() }
     }
 
     var displayTitle: String {
@@ -264,7 +330,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             return nil
         }
         guard let browser else { return nil }
-        let tab = BrowserTab(url: nil, browser: browser, configuration: configuration)
+        let tab = BrowserTab(window: configuration, browser: browser)
         browser.add(tab)
         return tab.webView
     }
@@ -303,8 +369,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 }
 
-/// Loads pages out of sight with the session browsers' sign-ins, to tell whether a link exists and
-/// read its title. One page at a time.
+/// Loads pages out of sight with a session browser's sign-ins, in its profile, to tell whether a
+/// link exists and read its title. One page at a time.
 @MainActor
 final class PageProbe: NSObject, WKNavigationDelegate {
     struct Page {
@@ -317,20 +383,21 @@ final class PageProbe: NSObject, WKNavigationDelegate {
         let hostMissing: Bool
     }
 
-    private lazy var webView: WKWebView = {
-        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserTab.configuration)
-        view.navigationDelegate = self
-        return view
-    }()
+    /// The page it loads in, made for the profile of the last link it checked.
+    private var webView: WKWebView?
+    private var profileID: String?
+    /// Its profile is being removed: it lets go of its page once the check under way ends.
+    private var lettingGo = false
     private var status: Int?
     private var waiting: CheckedContinuation<Page, Never>?
     private var deadline: Task<Void, Never>?
 
-    func load(_ url: URL) async -> Page {
-        await withCheckedContinuation { continuation in
+    func load(_ url: URL, in profile: BrowserProfile) async -> Page {
+        let view = view(for: profile)
+        return await withCheckedContinuation { continuation in
             waiting = continuation
             status = nil
-            webView.load(URLRequest(url: url))
+            view.load(URLRequest(url: url))
             deadline = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(20))
                 self?.finish(nil)
@@ -338,9 +405,35 @@ final class PageProbe: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Whether the browsers are signed in to GitHub, which hides private repositories from visitors.
-    static func isSignedIntoGitHub() async -> Bool {
-        await BrowserTab.configuration.websiteDataStore.httpCookieStore.allCookies()
+    private func view(for profile: BrowserProfile) -> WKWebView {
+        lettingGo = false
+        if let webView, profileID == profile.id { return webView }
+        webView?.navigationDelegate = nil
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 800), configuration: BrowserStores.configuration(for: profile))
+        view.navigationDelegate = self
+        webView = view
+        profileID = profile.id
+        return view
+    }
+
+    /// Lets go of its page if it is in a profile being removed, so WebKit can delete the profile's
+    /// data: now, or once the check under way ends.
+    func letGo(of profile: String) {
+        guard profileID == profile else { return }
+        if waiting == nil { release() } else { lettingGo = true }
+    }
+
+    private func release() {
+        lettingGo = false
+        webView?.navigationDelegate = nil
+        webView?.stopLoading()
+        webView = nil
+        profileID = nil
+    }
+
+    /// Whether a profile is signed in to GitHub, which hides private repositories from visitors.
+    static func isSignedIntoGitHub(_ profile: BrowserProfile) async -> Bool {
+        await BrowserStores.configuration(for: profile).websiteDataStore.httpCookieStore.allCookies()
             .contains { $0.name == "logged_in" && $0.value == "yes" && $0.domain.hasSuffix("github.com") }
     }
 
@@ -370,15 +463,18 @@ final class PageProbe: NSObject, WKNavigationDelegate {
         self.waiting = nil
         deadline?.cancel()
         let code = (error as NSError?)?.code
-        waiting.resume(returning: Page(status: status, url: webView.url, title: webView.title,
+        waiting.resume(returning: Page(status: status, url: webView?.url, title: webView?.title,
                                        hostMissing: code == NSURLErrorCannotFindHost || code == NSURLErrorDNSLookupFailed))
-        webView.stopLoading()
+        webView?.stopLoading()
+        if lettingGo { release() }
     }
 }
 
-/// The browser column: tabs, navigation and the selected page.
+/// The browser column: tabs, navigation, the profile its pages use and the selected page.
 struct BrowserPanel: View {
     let browser: SessionBrowser
+    /// What the profile chip offers; without it, as with a single profile, the chip doesn't show.
+    var profileMenu: BrowserProfileMenu? = nil
     @ViewState<String> private var address = ""
     @FocusState private var addressFocused: Bool
 
@@ -387,6 +483,7 @@ struct BrowserPanel: View {
             tabStrip
             toolbar
             Rectangle().fill(Theme.line).frame(height: 1)
+            if let notice = browser.profileNotice { profileNotice(notice) }
             if let tab = browser.selected {
                 WebViewHost(webView: tab.webView)
                     .onAppear {
@@ -460,6 +557,7 @@ struct BrowserPanel: View {
             } else {
                 navButton("↻", help: "Reload", enabled: tab != nil) { tab?.reload() }
             }
+            if let profileMenu { BrowserProfileChip(profile: browser.profile, menu: profileMenu) }
             TextField("address", text: $address)
                 .textFieldStyle(.plain).font(Theme.mono(11)).foregroundStyle(Theme.text)
                 .focused($addressFocused)
@@ -475,6 +573,23 @@ struct BrowserPanel: View {
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(Theme.panel)
+    }
+
+    /// Says that the tabs moved to another profile, so a page that loads signed in to another
+    /// account, or signed out, doesn't come as a surprise.
+    private func profileNotice(_ text: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("◐").font(Theme.mono(11, .bold))
+            Text(text).font(Theme.mono(10.5)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button { browser.profileNotice = nil } label: { Text("×").font(Theme.mono(12)) }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+        }
+        .foregroundStyle(Theme.cyan)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Theme.cyan.opacity(0.08))
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1) }
     }
 
     private func navButton(_ glyph: String, help: String, enabled: Bool, action: @escaping () -> Void) -> some View {

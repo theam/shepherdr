@@ -115,7 +115,7 @@ A letter is `letter.json`, an optional `message.md`, and attachments in `files/`
 | `handoff` | `handoff` | `to`, `body`, `files` | Delivers it as a prompt to the sessions waiting for the sender, or to `to` |
 | `wait`, `resume` | `wait-for`, `resume` | `sessions` | Adds or removes holds |
 | `pin` | `pin` | `url`, `title` | Adds the link to the sender's resources |
-| `open` | `open` | `url`, or `path` and `files` | Opens the page in the sender's browser. For a file, `files` holds its copy and `path` its absolute path on the machine: from the Mac the file itself opens, from another machine the copy |
+| `open` | `open` | `url`, or `path` and `files` | Opens the page in the sender's browser, with its browser profile. For a file, `files` holds its copy and `path` its absolute path on the machine: from the Mac the file itself opens, from another machine the copy |
 | `notify` | `notify` | `body` | Posts a notification |
 | `close` | `close` | `sessions`, `force` | Asks the user to close those sessions, or the sender's own when `sessions` is empty; **CLOSE** closes them with `pane close`, as **Close Session** does |
 
