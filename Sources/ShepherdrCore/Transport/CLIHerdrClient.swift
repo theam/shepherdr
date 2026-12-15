@@ -2,17 +2,23 @@ import Foundation
 
 public struct CLIHerdrClient: HerdrClient, HerdrTerminalClient {
     private let runner: any CommandRunning
+    private let launcher: any DetachedLaunching
     private let executable: URL?
     private let timeout: TimeInterval
+    /// How long a server started here has to answer.
+    private let serverStartTimeout: TimeInterval
 
     public init(executable: URL? = nil, timeout: TimeInterval = 12) {
         self.init(runner: ProcessRunner(), executable: executable, timeout: timeout)
     }
 
-    init(runner: any CommandRunning, executable: URL? = nil, timeout: TimeInterval = 12) {
+    init(runner: any CommandRunning, launcher: any DetachedLaunching = DetachedLauncher(),
+         executable: URL? = nil, timeout: TimeInterval = 12, serverStartTimeout: TimeInterval = 10) {
         self.runner = runner
+        self.launcher = launcher
         self.executable = executable
         self.timeout = timeout
+        self.serverStartTimeout = serverStartTimeout
     }
 
     public func machines() async throws -> [Machine] {
@@ -47,7 +53,7 @@ public struct CLIHerdrClient: HerdrClient, HerdrTerminalClient {
                statusOutput.exitCode == 0,
                let status = try? HerdrJSON.decoder().decode(ServerStatusDTO.self, from: statusOutput.stdout) {
                 if !status.running {
-                    throw HerdrFailure(.notRunning, "Start Herdr on this machine, then refresh.")
+                    throw HerdrFailure(.notRunning, "Herdr's server isn't running on this Mac.")
                 }
                 if status.compatible == false {
                     throw HerdrFailure(.incompatible, "The Herdr CLI and running server use different protocols.",
@@ -58,6 +64,57 @@ public struct CLIHerdrClient: HerdrClient, HerdrTerminalClient {
         }
         do { return try HerdrJSON.snapshot(output.stdout, machine: machine) }
         catch { throw decodingFailure(error) }
+    }
+
+    // MARK: Starting this Mac's server
+
+    public func startLocalServer() async throws {
+        if await localServerRuns() { return }
+        let herdr = try executable ?? ExecutableLocator().locate()
+        let server: DetachedProcess
+        do {
+            server = try launcher.launch(executable: herdr, arguments: ["server"],
+                                         environment: Self.serverEnvironment(herdr: herdr),
+                                         directory: URL(fileURLWithPath: NSHomeDirectory()))
+        } catch {
+            throw HerdrFailure(.notRunning, "Could not start Herdr.", detail: "\(herdr.path) server: \(error)")
+        }
+        let deadline = Date().addingTimeInterval(serverStartTimeout)
+        while Date() < deadline {
+            try await Task.sleep(for: .milliseconds(250))
+            // Another server may have won the race, and the one started here then gave way.
+            if await localServerRuns() { return }
+            if let status = server.exitStatus {
+                throw HerdrFailure(.notRunning, "Herdr's server stopped as it started.",
+                                   detail: "It exited with status \(status). Run herdr server in Terminal to see why.")
+            }
+        }
+        throw HerdrFailure(.notRunning, "Herdr's server did not answer within \(Int(serverStartTimeout)) seconds.",
+                           detail: "It may still be starting: Shepherdr checks again on its next refresh.")
+    }
+
+    private func localServerRuns() async -> Bool {
+        guard let output = try? await execute(["status", "server", "--json"]), output.exitCode == 0,
+              let status = try? HerdrJSON.decoder().decode(ServerStatusDTO.self, from: output.stdout)
+        else { return false }
+        return status.running
+    }
+
+    /// What the server and the shells in its panes start with. Shepherdr's own environment, which
+    /// is Finder's when you open it from there, without Herdr's routing from a pane Shepherdr may
+    /// have been started in, so it serves the default session; with Herdr's folder and the usual
+    /// tool folders in `PATH`; and with a UTF-8 locale, which agents need and Finder doesn't set.
+    static func serverEnvironment(herdr: URL, base: [String: String] = ProcessInfo.processInfo.environment,
+                                  home: String = NSHomeDirectory()) -> [String: String] {
+        var environment = base.filter { !$0.key.hasPrefix("HERDR_") && $0.key != "__CFBundleIdentifier" }
+        let folders = [herdr.deletingLastPathComponent().path, "\(home)/.local/bin", "\(home)/.cargo/bin",
+                       "/opt/homebrew/bin", "/usr/local/bin"]
+            + (base["PATH"] ?? "").split(separator: ":").map(String.init)
+            + ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        var seen = Set<String>()
+        environment["PATH"] = folders.filter { $0.hasPrefix("/") && seen.insert($0).inserted }.joined(separator: ":")
+        if (environment["LANG"] ?? "").isEmpty { environment["LANG"] = "C.UTF-8" }
+        return environment
     }
 
     // MARK: Session and machine changes

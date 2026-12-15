@@ -314,6 +314,12 @@ public final class ClusterStore {
         await refreshAfterChange(on: id)
     }
 
+    /// Starts this Mac's Herdr server, at the user's request, then reads this Mac again.
+    public func startLocalServer() async throws {
+        try await client.startLocalServer()
+        await refreshAfterChange(on: Machine.local.id)
+    }
+
     /// A refresh already in flight may have started before the change; wait for it, then read again.
     private func refreshAfterChange() async {
         while isRefreshing {

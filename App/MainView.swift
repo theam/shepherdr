@@ -64,6 +64,8 @@ struct MainView: View {
         }
         .task { await model.watchBackgroundWork() }
         .task { await model.watchCaches() }
+        // What profiles removed while their pages were still around left behind.
+        .task { await BrowserStores.deleteOrphans(of: model.browserProfiles) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             model.relay.stop()
             model.closeTerminals()
@@ -146,7 +148,7 @@ struct MainView: View {
             BrowserSplit(showsBrowser: model.overviewBrowser.isVisible) {
                 OverviewView(model: model)
             } browser: {
-                BrowserPanel(browser: model.overviewBrowser)
+                BrowserPanel(browser: model.overviewBrowser, profileMenu: model.browserProfileMenu(forCompass: false))
             }
         case .session(let id):
             if let context = model.context(for: id) {

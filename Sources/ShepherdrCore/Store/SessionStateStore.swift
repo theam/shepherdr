@@ -1,8 +1,9 @@
 import Foundation
 
 /// What each session's work area looked like when you left it, so a restart brings it back: its
-/// browser tabs, the selected one, whether the browser and the prompt editor were open, and the
-/// links collected from it. Only URLs and session identifiers are saved, never prompts or terminal text.
+/// browser tabs, the selected one, whether the browser and the prompt editor were open, the
+/// browser profile chosen for it, and the links collected from it. Only URLs and session
+/// identifiers are saved, never prompts or terminal text.
 @MainActor
 public final class SessionStateStore {
     public struct State: Codable, Equatable, Sendable {
@@ -11,10 +12,13 @@ public final class SessionStateStore {
         public var showsBrowser = false
         public var showsEditor = false
         public var resources: [SessionResource] = []
+        /// The browser profile chosen for this session instead of its machine's. Absent from
+        /// states saved before there were profiles.
+        public var browserProfile: String?
 
         public init() {}
 
-        var isEmpty: Bool { tabs.isEmpty && !showsBrowser && !showsEditor && resources.isEmpty }
+        var isEmpty: Bool { tabs.isEmpty && !showsBrowser && !showsEditor && resources.isEmpty && browserProfile == nil }
     }
 
     private struct Record: Codable {
@@ -46,6 +50,18 @@ public final class SessionStateStore {
     public func forget(_ id: Agent.ID) {
         guard states.removeValue(forKey: id) != nil else { return }
         save()
+    }
+
+    /// Sessions that chose a profile that was removed follow their machine's again.
+    public func forgetBrowserProfile(_ profile: String) {
+        var changed = false
+        for (id, state) in states where state.browserProfile == profile {
+            var updated = state
+            updated.browserProfile = nil
+            states[id] = updated.isEmpty ? nil : updated
+            changed = true
+        }
+        if changed { save() }
     }
 
     /// Moves what was kept for sessions that came back in new terminals, as after their machine's

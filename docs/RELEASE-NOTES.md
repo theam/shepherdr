@@ -1,19 +1,12 @@
 Native macOS console for herding your coding agents across your Herdr machines: one prioritized queue, the real terminal of every session, a browser per session, and a notification when it's your turn.
 
-### What's new in 0.10.0
+### What's new in 0.10.1
 
 From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar.
 
-- **Your queue in your pocket.** Shepherdr Remote, a new iPhone companion, shows your queue with its groups and holds, search, Compass's page and each session's resources. It opens any session's live terminal, fitted to the phone, with a keys row, a prompt composer and on-device dictation. Turn on the relay in **Settings → Remote** and pair the phone with a QR code. It reaches Shepherdr on your Mac through Tailscale, over TLS pinned to your Mac's key, never SSH. When your Mac's firewall blocks incoming connections, it goes through Tailscale Serve. Its **herd mode** turns unblocking sessions into an arcade game, with combos, a countdown and a table of high scores. The iPhone app isn't on the App Store yet: build it from the repository with Xcode, as the [development guide](https://github.com/theam/shepherdr/blob/main/docs/DEVELOPMENT.md#shepherdr-remote-ios) explains.
-- **Sessions survive Herdr restarts.** When a machine reboots or its Herdr server restarts, Herdr brings the sessions back with new terminals. Shepherdr now moves their holds, place in the queue, groups, tabs and mail to the new terminals instead of dropping them. **Settings → Agents** checks what each machine needs to come back well and offers to fix it: Herdr's version, its Claude Code and Codex integrations, Codex's shared server, and Herdr starting by itself.
-- **Agents open files for you.** Ask an agent to show you a page or a file and it opens it in its session's browser. Agents also write the paths of the files they mention relative to their folder, so you can click them. Your machines are offered the updated agent tools.
-- **One New Session, with an agent.** **⌘N** and a group's **+** open the same sheet. It starts Claude Code, Codex or another agent with its first prompt, or a shell, and remembers your last agent.
-- **Files in the browser.** A session's address field takes a path such as `~/notes/plan.md` or a `file://` link.
-- **Time to update Herdr?** Below Herdr 0.9.5, the foot of the sidebar suggests updating, and says how. Herdr 0.9.4 keeps agents' sessions through a Mac restart, and 0.9.5 shows Claude Code's questions in named sessions.
-
-### Fixed
-
-- A `file://` link pasted into a session's address field did nothing.
+- **Browser profiles.** A profile keeps its own cookies, sign-ins and website data, such as **Work** for your company's accounts and **Personal** for side projects. Each machine has a default profile. Make Personal the default of the machine where you work on side projects, and its sessions sign in to GitHub, claude.ai and the rest with your personal accounts, while the other machines' stay signed in to work. Manage profiles and each machine's default in **Settings → Browser**. The first profile keeps the sign-ins you already have.
+- **A profile per session.** With more than one profile, **◐** at the left of a session's address field chooses another one for that session alone, and so does **Browser Profile** in its menu in the queue. Compass chooses its own from its **◐**. When a session's profile changes, all its tabs move together and load again with the new profile's sign-ins, and a line above the page says so. A tab never changes profile on its own.
+- **Agents' pages in the session's profile.** Pages and files agents open with `shepherdr open`, and the pages Shepherdr loads to check a session's resources, use the session's profile. The overview's browser uses This Mac's default, and items in the GitHub inbox still open in your default browser.
 
 ### Download and install
 

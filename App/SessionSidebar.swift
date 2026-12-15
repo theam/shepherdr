@@ -226,11 +226,16 @@ struct SessionSidebar: View {
     }
 
     @ViewBuilder private var emptyQueue: some View {
+        let herdrOff = model.localHerdrIsOff && cluster.onlineCount == 0
         let text: String = if cluster.isRefreshing && cluster.lastRefresh == nil { "connecting to herdr…" }
+            else if herdrOff { "herdr is not running on this mac." }
             else if cluster.onlineCount == 0 { "herdr is not reachable.\nopen settings (⌘,) for details." }
             else { "no agents running.\nstart one in herdr." }
-        Text(text).font(Theme.mono(11)).foregroundStyle(Theme.faint)
-            .padding(.horizontal, 14).padding(.vertical, 12)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(text).font(Theme.mono(11)).foregroundStyle(Theme.faint)
+            if herdrOff { StartHerdrButton(model: model) }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
     }
 
     private var footer: some View {
@@ -511,6 +516,7 @@ private struct SessionRowView: View {
         waitMenu
         Divider()
         CopyPaneMenu(paneID: row.agent.paneID, workspace: row.workspace, machine: model.machine(for: row.id))
+        if let profiles = model.browserProfileMenu(for: row.id) { BrowserProfileSubmenu(menu: profiles) }
         Divider()
         Button("Close Session…") { model.requestClose(row.id) }.disabled(row.isStale)
     }

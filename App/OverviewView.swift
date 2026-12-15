@@ -25,8 +25,11 @@ struct OverviewView: View {
                     NoticeView(title: "Saved machines could not be refreshed", message: failure.message, detail: failure.detail)
                 }
                 ForEach(cluster.machines.filter { $0.failure != nil }) { state in
-                    NoticeView(title: "\(state.machine.name): \(state.connection.title)" + (state.isStale ? " · showing last known data" : ""),
-                               message: state.failure?.message ?? "", detail: state.failure?.detail)
+                    VStack(alignment: .leading, spacing: 8) {
+                        NoticeView(title: "\(state.machine.name): \(state.connection.title)" + (state.isStale ? " · showing last known data" : ""),
+                                   message: state.failure?.message ?? "", detail: state.failure?.detail)
+                        if state.machine.isLocal && state.connection == .notRunning { StartHerdrButton(model: model) }
+                    }
                 }
                 tabSelector
                 switch tab {
@@ -133,6 +136,7 @@ struct OverviewView: View {
     private var emptyMessage: String {
         if !model.rankedRows.isEmpty { return "No sessions in the chosen states and machines." }
         if cluster.isRefreshing && cluster.lastRefresh == nil { return "Connecting to Herdr…" }
+        if cluster.onlineCount == 0 && model.localHerdrIsOff { return "Herdr isn't running on this Mac: START HERDR, above, starts it." }
         if cluster.onlineCount == 0 { return "Herdr is not reachable. Open Settings (⌘,) → Machines for details, then refresh (⌘R)." }
         return "Connected. Agents appear here when Herdr detects them in a workspace."
     }

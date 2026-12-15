@@ -20,6 +20,7 @@ Rechecked on 2026-10-01 with installed CLI 0.9.3: `--machine` is supported, and 
 | Local session | `herdr api snapshot` | `result.type == session_snapshot`, `result.snapshot` |
 | Remote session | `herdr --machine <opaque-profile-id> api snapshot` | Same snapshot envelope, remote session chosen by Herdr |
 | Diagnose older local socket failures | `herdr status server --json` | `running`, `compatible` |
+| Start this Mac's server (**START HERDR**) | `herdr server`, detached | `herdr status server --json` reports `running` |
 | Split a session's pane (⌘D, ⇧⌘D) | `herdr [--machine <profile>] pane split <pane> --direction right\|down --cwd <folder> --no-focus` | `result.pane.terminal_id` |
 | Close a split, or a session | `herdr [--machine <profile>] pane close <pane>` | Exit status |
 
@@ -50,7 +51,7 @@ Queries run concurrently, each with a 12-second process deadline and an 8 MB out
 - Local is the default session. Remote profiles each identify one session.
 - No cluster event subscriptions; terminal windows do consume live CLI frame streams.
 - Herdr's snapshots aren't kept across launches. What Shepherdr adds to them is: priorities, groups, holds, each session's tabs and resources, its mail, and each machine's [footprints](#restarts).
-- No server lifecycle management. Shepherdr never starts, stops or updates a Herdr server; **Settings → Agents** can set one up to start with the machine, at your request (see [Restarts](#restarts)). Shepherdr creates workspaces, closes panes and changes saved machines only when you ask; enabled terminal input and resizing affect the selected existing terminal through Herdr's API. The [agent tools](AGENT-TOOLS.md) also prompt agents with the handoffs their sessions receive, and Compass starts, prompts and replaces its own agent in its own workspace.
+- No server lifecycle management. Shepherdr never stops or updates a Herdr server, and starts one only when you ask: **START HERDR** starts this Mac's when it isn't running (see [Starting this Mac's server](#starting-this-macs-server)), and **Settings → Agents** can set one up to start with the machine (see [Restarts](#restarts)). Shepherdr creates workspaces, closes panes and changes saved machines only when you ask; enabled terminal input and resizing affect the selected existing terminal through Herdr's API. The [agent tools](AGENT-TOOLS.md) also prompt agents with the handoffs their sessions receive, and Compass starts, prompts and replaces its own agent in its own workspace.
 - Actual multi-host SSH validation needs configured machines; automated tests exercise multiple synthetic machines and failures through the same store/client boundary.
 
 ## Existing terminals (0.2)
@@ -130,6 +131,17 @@ How Shepherdr uses this:
   - `codex features disable daemon_auto_start`.
   - Starting with the machine. On Linux this writes `~/.config/systemd/user/herdr-<session>.service`, then runs `systemctl --user daemon-reload` and `systemctl --user enable` (not `--now`), then `loginctl enable-linger` if the user's services don't start at boot yet. On a Mac it writes `~/Library/LaunchAgents/com.theagilemonkeys.shepherdr.herdr-<session>.plist` with `RunAtLoad`, without loading it.
   - The service runs `herdr server` by its full path, with `HERDR_SESSION` for a named session, and a `PATH` with the folders of `herdr`, `claude`, `codex`, `node` and `python3`.
+
+## Starting this Mac's server (unreleased)
+
+When this Mac's Herdr server isn't running, the queue, the overview and a local session's page offer **START HERDR**. It starts the server of the local default session, the one Shepherdr reads, and only on this Mac: remote machines' servers are Herdr's to start, through `herdr machine add` or their own services.
+
+- **The command.** `herdr server`, Herdr's headless server, by the path Shepherdr already uses for Herdr. It starts only when `herdr status server --json` doesn't report a running server.
+- **Detached.** It starts in a session of its own, with no terminal, its standard streams on `/dev/null` and none of Shepherdr's other files open, in the home folder. It keeps running after Shepherdr quits, as if started in Terminal. Shepherdr reaps it only if it ends while Shepherdr is open.
+- **Its environment.** Shepherdr's own, which is Finder's when you open Shepherdr from there. It leaves out every `HERDR_*` variable, so a Shepherdr opened from a Herdr pane still starts the default session. Herdr's folder and the usual tool folders go first in `PATH`, and `LANG` defaults to `C.UTF-8`, as for the services in [Restarts](#restarts). The shells in its panes then read your shell's own startup files.
+- **Waiting.** Shepherdr asks `herdr status server --json` every quarter second, for up to 10 seconds, then reads this Mac again. If the server ends first, Shepherdr shows its exit status and suggests running `herdr server` in Terminal to see why. Another server that answers in the meantime counts as started: a second `herdr server` exits with `error: herdr server is already running`.
+
+Checked on 2026-12-15 with Herdr 0.9.5, in a scratch home with no server: through `CLIHerdrClient.startLocalServer()`, the server answered within 0.3 seconds, then served a snapshot. It kept running after the process that started it ended, as a session leader whose parent was launchd, on the scratch home's socket, with no `HERDR_*` variable and with `LANG=C.UTF-8`. A second start found it running and launched nothing. The scratch server was then stopped through its own socket.
 
 ## Compass (0.9)
 

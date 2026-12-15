@@ -41,6 +41,10 @@ public protocol HerdrClient: Sendable {
     /// Starts an agent in an existing pane and waits until it's ready. Returns a notice when it
     /// stopped at a startup question, such as trusting the folder.
     func startAgent(_ name: String, kind: String, paneID: String, on machine: Machine) async throws -> String?
+
+    /// Starts this Mac's Herdr server, for its default session, unless one already runs, and
+    /// returns once it answers. The server goes on after Shepherdr quits.
+    func startLocalServer() async throws
 }
 
 extension HerdrClient {
@@ -59,6 +63,7 @@ extension HerdrClient {
     public func reportTokens(paneID: String, set: [String: String], clear: [String], on machine: Machine) async throws { throw unsupported }
     public func prompt(paneID: String, text: String, on machine: Machine) async throws { throw unsupported }
     public func startAgent(_ name: String, kind: String, paneID: String, on machine: Machine) async throws -> String? { throw unsupported }
+    public func startLocalServer() async throws { throw unsupported }
 }
 
 public struct ExecutableLocator: Sendable {

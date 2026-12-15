@@ -304,7 +304,7 @@ struct CompassWorkArea: View {
             .padding(30)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            BrowserPanel(browser: compass.browser)
+            BrowserPanel(browser: compass.browser, profileMenu: model.browserProfileMenu(forCompass: true))
         }
     }
 

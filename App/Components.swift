@@ -2,6 +2,27 @@ import AppKit
 import SwiftUI
 import ShepherdrCore
 
+/// START HERDR, where Shepherdr says this Mac's Herdr server is off, and why the last try failed.
+struct StartHerdrButton: View {
+    let model: AppModel
+    var alignment: HorizontalAlignment = .leading
+
+    var body: some View {
+        VStack(alignment: alignment, spacing: 6) {
+            Button(model.startingHerdr ? "STARTING HERDR…" : "START HERDR") { model.startLocalHerdr() }
+                .buttonStyle(ConsoleButtonStyle(tint: Theme.phosphor, prominent: true, compact: true))
+                .disabled(model.startingHerdr)
+                .help("Runs herdr server on this Mac, which keeps running after you quit Shepherdr.")
+            if let failure = model.herdrStartFailure {
+                Text(failure.message).font(Theme.mono(10)).foregroundStyle(Theme.amber)
+                if let detail = failure.detail {
+                    Text(detail).font(Theme.mono(10)).foregroundStyle(Theme.dim).textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
 struct NoticeView: View {
     let title: String
     let message: String
