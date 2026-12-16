@@ -153,7 +153,7 @@ The Android companion lives in `Android/`, a Gradle project (`./gradlew` from th
 
 ```sh
 cd Android
-./gradlew :app:testDebugUnitTest      # the protocol and herd mode's rules
+./gradlew :app:testDebugUnitTest      # the protocol, herd mode's rules and the demo
 ./gradlew :app:assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
@@ -169,7 +169,10 @@ Debug builds add `.dev` to the application ID and are named **Shepherdr dev**, a
 - **Dictation** uses Android's `SpeechRecognizer`, on the device when the phone has it (Android 12 or later), and listens again after each pause until you stop it.
 - **Herd mode's** sounds are made on the phone as on iOS, as 16-bit samples played with `AudioTrack`; they stay quiet on silent or vibrate.
 
-**Testing with the emulator.** The emulator reaches the Mac's `127.0.0.1` at `10.0.2.2`, or at `127.0.0.1` itself after `adb reverse tcp:<port> tcp:<port>`, so a copy of the Mac app with `-remoteLoopbackForTesting YES` (see the Simulator's steps above) pairs without changing its link. Launch extras do what iOS's launch arguments do: `adb shell am start -n com.theagilemonkeys.shepherdr.remote.dev/com.theagilemonkeys.shepherdr.remote.MainActivity --es pairInvite "'<link>'"` pairs, and `--es openSession <machine>/<terminal>`, `--ez openCompass true` and `--ez herdStart true` open a session, Compass or a game. `adb exec-out screencap -p > screen.png` takes a screenshot and `adb logcat -s RelayClient` shows why an address didn't answer. `pm clear com.theagilemonkeys.shepherdr.remote.dev` starts over.
+- **The demo** is `DemoMac`, a Mac that isn't there: `RelayClient` gives it what it would send through the socket, and it answers with the relay's own messages and frames, so every screen works as it does with a real one. Google Play's reviewers use it, since they have no Mac to pair. It keeps its queue in memory, and herd mode stores nothing meanwhile. `DemoMacTest` covers it. When a message changes, change it too.
+- **Google Play's listing** is in `Android/play-store`: its texts, images and the answers the Play Console asks for. The [privacy policy](PRIVACY.md) is the page both the listing and the app link to. Update both when the app handles data another way.
+
+**Testing with the emulator.** The emulator reaches the Mac's `127.0.0.1` at `10.0.2.2`, or at `127.0.0.1` itself after `adb reverse tcp:<port> tcp:<port>`, so a copy of the Mac app with `-remoteLoopbackForTesting YES` (see the Simulator's steps above) pairs without changing its link. Launch extras do what iOS's launch arguments do: `adb shell am start -n com.theagilemonkeys.shepherdr.remote.dev/com.theagilemonkeys.shepherdr.remote.MainActivity --es pairInvite "'<link>'"` pairs, `--ez demo true` shows the demo when no Mac is paired, and `--es openSession <machine>/<terminal>`, `--ez openCompass true` and `--ez herdStart true` open a session, Compass or a game. `adb exec-out screencap -p > screen.png` takes a screenshot and `adb logcat -s RelayClient` shows why an address didn't answer. `pm clear com.theagilemonkeys.shepherdr.remote.dev` starts over.
 
 **Testing on a phone without a cable.** Turn on **Wireless debugging** in the phone's developer options, with the phone on the Mac's network. While **Pair device with pairing code** shows its code, `adb mdns services` lists the pairing address (`_adb-tls-pairing`); `adb pair <address> <code>` and then `adb connect <address>` with the one on the Wireless debugging screen. Install the release bundle as Play would with bundletool's `--device-id=<address>`. Xiaomi phones refuse installs from a computer until **Install via USB** is on in the developer options, even over Wi-Fi. Without Tailscale, `adb reverse tcp:1337 tcp:1337` gives the phone the relay at its own `127.0.0.1`, which the relay takes as this Mac: put `127.0.0.1` first in the pairing link's `h=` and open it with `adb shell am start -a android.intent.action.VIEW -d '<link>' com.theagilemonkeys.shepherdr.remote`.
 

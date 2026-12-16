@@ -421,6 +421,10 @@ It is not on the App Store or Google Play yet, so you build it from this reposit
 4. **Turn on the relay** and **pair the phone**, as below.
 5. **Try it away from home:** turn off the phone's Wi-Fi. The queue stays live over mobile data.
 
+### Look around without a Mac
+
+On Android, **Try the Demo**, on the app's first screen, shows made-up sessions without pairing anything: you can open their terminals, send prompts, see Compass and play herd mode. No agent runs, nothing leaves the phone, and it keeps nothing, not even your score. **Settings → Leave Demo** goes back, and so does closing the app. The [privacy policy](PRIVACY.md), which **Settings → Privacy Policy** opens, says what the Android app does with your data.
+
 ### Turn on the relay
 
 In **Settings → Remote**, turn on **Let Shepherdr Remote connect**. The relay listens on port 1337; type another in **Port** and **Apply** if your network asks for one, such as a port your company's Tailscale rules let through. It speaks TLS 1.3 with a certificate of this Mac's own, made the first time and kept in your keychain.

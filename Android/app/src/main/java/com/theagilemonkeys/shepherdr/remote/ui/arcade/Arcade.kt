@@ -55,15 +55,36 @@ class Arcade(context: Context, private val isConnected: () -> Boolean) {
     var soundOn by mutableStateOf(prefs.getBoolean(SOUND_KEY, true))
         private set
 
+    /** In the demo, a game and its score are only for the moment: the ones you keep stay as they were. */
+    private var inDemo = false
+
     init {
+        load()
+        sound.isEnabled = { soundOn }
+        startClock()
+    }
+
+    private fun load() {
         game = prefs.getString(GAME_KEY, null)?.let { runCatching { json.decodeFromString(HerdGame.serializer(), it) }.getOrNull() }
         placed = if (prefs.contains(PLACED_KEY)) prefs.getInt(PLACED_KEY, -1) else null
         scores = prefs.getString(SCORES_KEY, null)
             ?.let { runCatching { json.decodeFromString(ListSerializer(HerdScore.serializer()), it) }.getOrNull() }
             ?: HerdScores.starting
         lastInitials = prefs.getString(INITIALS_KEY, null) ?: "AAA"
-        sound.isEnabled = { soundOn }
-        startClock()
+    }
+
+    fun enterDemo() {
+        inDemo = true
+        game = null
+        placed = null
+        popups = emptyList()
+        scores = HerdScores.starting
+    }
+
+    fun leaveDemo() {
+        inDemo = false
+        popups = emptyList()
+        load()
     }
 
     val isPlaying: Boolean get() = game?.isOver == false
@@ -224,6 +245,7 @@ class Arcade(context: Context, private val isConnected: () -> Boolean) {
     }
 
     private fun save() {
+        if (inDemo) return
         val editor = prefs.edit()
         val game = game
         if (game != null) editor.putString(GAME_KEY, json.encodeToString(HerdGame.serializer(), game)) else editor.remove(GAME_KEY)

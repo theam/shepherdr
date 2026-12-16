@@ -1,6 +1,8 @@
 package com.theagilemonkeys.shepherdr.remote.ui
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,6 +59,15 @@ fun SettingsSheet(client: RelayClient, onDismiss: () -> Unit) {
                 TextButton(onClick = onDismiss) { Text("Done", color = Theme.phosphor) }
             }
             SectionTitle("Macs")
+            if (client.isDemo) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(client.mac?.name ?: "", style = Theme.mono(14f), color = Theme.text)
+                        Text("Made-up sessions, only on this phone", style = Theme.mono(10f), color = Theme.dim)
+                    }
+                    TextButton(onClick = { onDismiss(); client.leaveDemo() }) { Text("Leave Demo", color = Theme.amber) }
+                }
+            }
             for (mac in client.macs) {
                 Row(
                     Modifier.fillMaxWidth().clickable { client.select(mac); onDismiss() }.padding(vertical = 8.dp),
@@ -104,6 +115,9 @@ fun SettingsSheet(client: RelayClient, onDismiss: () -> Unit) {
             TextButton(onClick = { showsLicenses = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                 Text("Licenses", color = Theme.phosphor)
             }
+            TextButton(onClick = { openPrivacyPolicy(context) }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                Text("Privacy Policy", color = Theme.phosphor)
+            }
         }
     }
     if (showsLicenses) {
@@ -116,6 +130,12 @@ fun SettingsSheet(client: RelayClient, onDismiss: () -> Unit) {
             PairScreen(client, onPaired = { pairing = false; onDismiss() })
         }
     }
+}
+
+/** The policy Google Play links too, in the browser. */
+fun openPrivacyPolicy(context: Context) {
+    val page = Uri.parse("https://github.com/theam/shepherdr/blob/main/docs/PRIVACY.md")
+    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, page)) }
 }
 
 /** What the app is built on, and the licenses it ships under. */

@@ -79,6 +79,8 @@ class RelayClient(context: Context) {
     private var nextChannel = 1
     /** Why the last address tried didn't answer, to say so. */
     private var lastProblem: String? = null
+    /** The pretend Mac, while you look around without one. */
+    private var demo: DemoMac? = null
     /** Whether the app is in front: only then does it stay connected. */
     private var inForeground = true
 
@@ -91,6 +93,10 @@ class RelayClient(context: Context) {
     fun start() {
         inForeground = true
         val mac = mac ?: return
+        demo?.let {
+            if (phase != Phase.Connected) it.connect()
+            return
+        }
         if (socket != null || receiving?.isActive == true) return
         open(Target.Hello(mac))
     }
@@ -104,6 +110,7 @@ class RelayClient(context: Context) {
 
     fun select(mac: PairedMac) {
         close()
+        dropDemo()
         this.mac = mac
         queue = null
         open(Target.Hello(mac))
@@ -124,8 +131,56 @@ class RelayClient(context: Context) {
     /** Pairs with the Mac a scanned code points at, and stays connected to it. */
     fun pair(invite: PairingInvite) {
         close()
+        if (isDemo) {
+            dropDemo()
+            mac = macs.lastOrNull()
+        }
         queue = null
         open(Target.Pair(invite))
+    }
+
+    // The demo
+
+    val isDemo: Boolean get() = mac?.id == DemoMac.mac.id
+
+    /** Shows a made-up queue from a Mac that isn't there. Nothing about it is stored. */
+    fun startDemo() {
+        close()
+        queue = null
+        compassPage = null
+        mac = DemoMac.mac
+        arcade.enterDemo()
+        lateinit var started: DemoMac
+        started = DemoMac(
+            later = { milliseconds, action ->
+                scope.launch {
+                    delay(milliseconds)
+                    if (demo === started) action()
+                }
+            },
+            send = { handle(it, DemoMac.mac.hosts.first(), Target.Hello(DemoMac.mac)) },
+            show = { terminals[it.channel]?.show(it) },
+        )
+        demo = started
+        started.connect()
+    }
+
+    /** Back to the Mac you paired, or to pairing one. */
+    fun leaveDemo() {
+        if (!isDemo) return
+        close()
+        dropDemo()
+        mac = macs.lastOrNull()
+        queue = null
+        phase = Phase.Idle
+        start()
+    }
+
+    private fun dropDemo() {
+        if (demo == null) return
+        demo = null
+        compassPage = null
+        arcade.leaveDemo()
     }
 
     private sealed interface Target {
@@ -335,6 +390,10 @@ class RelayClient(context: Context) {
     }
 
     fun send(message: ClientMessage) {
+        demo?.let {
+            it.receive(message)
+            return
+        }
         socket?.send(RemoteCodec.encode(message))
     }
 

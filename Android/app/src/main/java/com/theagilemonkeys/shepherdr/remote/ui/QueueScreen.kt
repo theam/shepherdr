@@ -171,7 +171,7 @@ private fun Header(client: RelayClient, query: String, onQuery: (String) -> Unit
             Text(client.mac?.name ?: "Mac", style = Theme.mono(13f, FontWeight.Medium), color = Theme.text, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             val label = when (phase) {
-                RelayClient.Phase.Connected -> "live"
+                RelayClient.Phase.Connected -> if (client.isDemo) "demo" else "live"
                 RelayClient.Phase.Connecting -> "connecting…"
                 is RelayClient.Phase.Failed -> "offline"
                 RelayClient.Phase.Idle -> "paused"
