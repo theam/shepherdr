@@ -8,8 +8,8 @@ Requires an Apple Silicon Mac (M1 or later) running macOS 14 Sonoma or later.
    Shepherdr is signed with The Agile Monkeys' Developer ID and notarized by
    Apple, so macOS only asks you to confirm opening an app from the internet.
 
-Required: install and start Herdr separately: https://herdr.dev/docs/
-Shepherdr reads your existing Herdr installation and saved machine profiles.
+Install Herdr separately (https://herdr.dev/docs/). If the local server is
+off, click START HERDR in Shepherdr. It reads your saved machine profiles.
 
 Recommended: install the GitHub CLI (https://cli.github.com) and sign in with
 "gh auth login". Shepherdr uses it to confirm pull requests and issues, fetch
@@ -21,6 +21,10 @@ again. Settings > General > Updates turns that off.
 
 Pick a session in the sidebar to open its live terminal and send it the next
 prompt. Switching sessions or quitting only detaches; Herdr keeps them running.
+Choose Browser or Files on the right to work alongside the terminal. In a
+local agent session, use Session > Prepare Storyboard to start a video or
+presentation. Open Help > Shepherdr Guide for a tour.
+
 Interactive terminals require compatible Herdr terminal session commands
 (verified with CLI/server 0.9.3). Xcode is not required to run Shepherdr.
 

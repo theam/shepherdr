@@ -146,12 +146,22 @@ mkdir "$work_dir/unpacked"
 ditto -x -k "$work_dir/$asset.zip" "$work_dir/unpacked"
 codesign --verify --deep --strict --verbose=2 "$work_dir/unpacked/Shepherdr.app"
 cmp "$binary" "$work_dir/unpacked/Shepherdr.app/Contents/MacOS/Shepherdr"
-cmp Sources/ShepherdrTerminalUI/Resources/SwiftTerm-LICENSE "$work_dir/unpacked/Shepherdr.app/Contents/Resources/SwiftTerm-LICENSE"
-cmp Sources/ShepherdrMarkdown/Resources/MarkdownEngine-LICENSE "$work_dir/unpacked/Shepherdr.app/Contents/Resources/MarkdownEngine-LICENSE"
+resources="$work_dir/unpacked/Shepherdr.app/Contents/Resources"
+cmp Sources/ShepherdrTerminalUI/Resources/SwiftTerm-LICENSE "$resources/SwiftTerm-LICENSE"
+cmp Sources/ShepherdrMarkdown/Resources/MarkdownEngine-LICENSE "$resources/MarkdownEngine-LICENSE"
 # The native code editor depends on the package's offline tokenizer and BSD notice.
-highlight="$work_dir/unpacked/Shepherdr.app/Contents/Resources/MarkdownEngine_MarkdownEngineCodeBlocks.bundle/Contents/Resources"
+highlight="$resources/MarkdownEngine_MarkdownEngineCodeBlocks.bundle/Contents/Resources"
 test -s "$highlight/highlight.min.js"
 test -s "$highlight/highlight.js-LICENSE.txt"
+# A missing skill, helper or player only shows up at install or export time.
+cmp docs/visual-guide.html "$resources/visual-guide.html"
+core="$resources/Shepherdr_ShepherdrCore.bundle/Contents/Resources"
+for file in Presentation/player.html AgentTools/VERSION AgentTools/bin/shepherdr \
+    AgentTools/skills/shepherdr/SKILL.md AgentTools/skills/shepherdr-storyboard-new/SKILL.md \
+    AgentTools/skills/shepherdr-storyboard-import/SKILL.md \
+    AgentTools/skills/shepherdr-storyboard-import/scripts/storyboard.py; do
+    cmp "Sources/ShepherdrCore/Resources/$file" "$core/$file"
+done
 if [[ -n "$identity" ]]; then
     stapler validate "$work_dir/unpacked/Shepherdr.app"
 fi

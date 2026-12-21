@@ -132,7 +132,7 @@ How Shepherdr uses this:
   - Starting with the machine. On Linux this writes `~/.config/systemd/user/herdr-<session>.service`, then runs `systemctl --user daemon-reload` and `systemctl --user enable` (not `--now`), then `loginctl enable-linger` if the user's services don't start at boot yet. On a Mac it writes `~/Library/LaunchAgents/com.theagilemonkeys.shepherdr.herdr-<session>.plist` with `RunAtLoad`, without loading it.
   - The service runs `herdr server` by its full path, with `HERDR_SESSION` for a named session, and a `PATH` with the folders of `herdr`, `claude`, `codex`, `node` and `python3`.
 
-## Starting this Mac's server (unreleased)
+## Starting this Mac's server
 
 When this Mac's Herdr server isn't running, the queue, the overview and a local session's page offer **START HERDR**. It starts the server of the local default session, the one Shepherdr reads, and only on this Mac: remote machines' servers are Herdr's to start, through `herdr machine add` or their own services.
 

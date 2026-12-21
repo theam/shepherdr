@@ -1,5 +1,14 @@
 # Verification
 
+## 0.11.0 release rehearsal
+
+On 2026-12-21, tested the session tools with the changes through `11cfd77` on `main`, using an Apple Silicon Mac with macOS 26.6.2, Xcode 27 and Swift 6.4.
+
+- **Automated checks.** SwiftPM passed 491 tests in Debug and again in Release (430 Core, 51 app and 10 terminal UI). The Xcode Mac scheme passed 151 overlapping tests. The CLI passed 28 checks each under sh and dash and the live test against a separate Herdr 0.9.5 server. The Swift-generated Android protocol fixture matched the checked-in file.
+- **Session.** Mounted the session in an offscreen window with a test terminal and a temporary copy of Orbit. A pasted bookmark added twice left one entry. Hiding Resources, showing it again and narrowing the panel preserved the edited field in a local WebKit page. Switching among Browser, Files, Scenes and Preview retained the terminal connection, script and two staged reviews. The test agent received no prompts. The English and Spanish visual guide and all three entry paths in the Spanish walkthrough passed WebKit checks at 320, 360, 485, 740 and 1060 points.
+- **Local packages.** Ran `bash scripts/package-release.sh v0.11.0` with signing settings unset in a clean source export. Checked the arm64 binary, version 0.11.0, local build 1, macOS 14.0 minimum, bundled resources and SHA-256 sums. Mounted the verified DMG read-only and compared the application with the extracted ZIP. They matched, both passed `codesign --verify --deep --strict`, and the DMG had the Applications link and current installation instructions. The extracted v12 kit created a two-step presentation in a scratch directory and refused a second write.
+- **Scope.** These packages have ad hoc signatures for local tests. Developer ID signing, notarization, stapling and Gatekeeper assessment run in the [release workflow](RELEASING.md).
+
 ## Session sidebar (unreleased)
 
 Checked on 2026-12-21 in offscreen AppKit windows with isolated preferences, synthetic Orbit media and a test terminal.
