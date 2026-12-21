@@ -60,8 +60,8 @@ struct MediaWaveform: View {
         Canvas { context, size in
             let count = max(1, Int(size.width / 2))
             if let selection {
-                let area = CGRect(x: selection.lowerBound * size.width, y: 0,
-                                  width: (selection.upperBound - selection.lowerBound) * size.width, height: size.height)
+                let area = CGRect(x: CGFloat(selection.lowerBound) * size.width, y: 0,
+                                  width: CGFloat(selection.upperBound - selection.lowerBound) * size.width, height: size.height)
                 context.fill(Path(area), with: .color(Theme.amber.opacity(0.17)))
                 context.stroke(Path(area), with: .color(Theme.amber.opacity(0.8)), lineWidth: 1.5)
             }
@@ -71,14 +71,14 @@ struct MediaWaveform: View {
                 let index = column * peaks.count / count
                 let end = min(peaks.count, max(index + 1, (column + 1) * peaks.count / count))
                 let peak = peaks[index..<end].max() ?? 0
-                let height = max(1, min(1, Double(peak)) * size.height)
-                let bar = CGRect(x: fraction * size.width, y: (size.height - height) / 2, width: 1.4, height: height)
+                let height = max(1, min(1, CGFloat(peak)) * size.height)
+                let bar = CGRect(x: CGFloat(fraction) * size.width, y: (size.height - height) / 2, width: 1.4, height: height)
                 if fraction <= progress { before.addRect(bar) } else { after.addRect(bar) }
             }
             context.fill(before, with: .color(tint))
             context.fill(after, with: .color(tint.opacity(0.45)))
             if (0...1).contains(progress) {
-                let cursor = CGRect(x: size.width * progress, y: 0, width: 1, height: size.height)
+                let cursor = CGRect(x: size.width * CGFloat(progress), y: 0, width: 1, height: size.height)
                 context.fill(Path(cursor), with: .color(Theme.phosphor))
             }
         }

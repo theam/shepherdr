@@ -134,7 +134,7 @@ In presentations, `MediaPlayback` cues audio at the exact step start and inspect
 
 The viewer follows [AVPlayer time observations](https://developer.apple.com/documentation/avfoundation/avplayer) and [item failure notifications](https://developer.apple.com/documentation/avfoundation/avplayeritem/failedtoplaytoendtimenotification). A synchronous clock query while the audio device starts can stall the UI. Picture-only playback uses the original video track in a separate composition for each source and a copy of the draft without audio tracks. The original source clock and export soundtrack stay intact.
 
-Xcode 16.4’s macOS 15.5 SDK does not mark `AVAssetTrack` as `Sendable`. The main-actor preview, playback and corresponding test files use `@preconcurrency import AVFoundation` for asynchronous track loading. Keep those tracks on the main actor after loading. The rest of the package retains its normal Swift 6 concurrency checks.
+Xcode 16.4’s macOS 15.5 SDK does not mark `AVAssetTrack` as `Sendable`. The main-actor preview, playback and corresponding test files use `@preconcurrency import AVFoundation` for asynchronous track loading. Keep those tracks on the main actor after loading. The rest of the package retains its normal Swift 6 concurrency checks. In `MediaWaveform`, convert normalized positions and peaks to `CGFloat` at the canvas boundary to keep Core Graphics arithmetic unambiguous in Swift 6.1.
 
 Run `swift test --filter Media` to include the app controller tests as well as the Core tests. The Xcode scheme runs the Core media cases and builds the app. Tests use disposable projects and a mock recipient. Do not send prompts to real workspaces or commit production media as fixtures.
 
