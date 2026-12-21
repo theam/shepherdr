@@ -1,4 +1,5 @@
-import AVFoundation
+// Keep loaded AVAssetTracks on the main actor, including with the macOS 15 SDK.
+@preconcurrency import AVFoundation
 import AudioToolbox
 import Observation
 import ShepherdrCore

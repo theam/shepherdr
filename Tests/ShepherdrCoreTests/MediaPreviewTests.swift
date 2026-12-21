@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import ImageIO
 import Testing
 @testable import ShepherdrCore

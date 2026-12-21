@@ -1,4 +1,6 @@
-import AVFoundation
+// The macOS 15 SDK lacks AVAssetTrack's Sendable annotation. Tracks stay on
+// the main actor after loading, including during composition and export checks.
+@preconcurrency import AVFoundation
 import Darwin
 import Foundation
 
