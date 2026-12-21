@@ -272,9 +272,12 @@ public final class TerminalStore {
 
     /// Scrolls through the history Herdr keeps, which Herdr then paints; in a full-screen program,
     /// such as less, Herdr scrolls the program instead. Herdr takes scrolling only from a client in control.
-    public func scroll(up: Bool, lines: Int) {
+    /// A program that reads the mouse, such as Codex, scrolls what it shows at the zero-based cell
+    /// given, the one under the pointer; without one, the middle of the screen, where such programs
+    /// keep what they scroll.
+    public func scroll(up: Bool, lines: Int, column: Int? = nil, row: Int? = nil) {
         guard status == .interactive, lines > 0 else { return }
-        send(.scroll(up: up, lines: lines))
+        send(.scroll(up: up, lines: lines, column: column ?? size.columns / 2, row: row ?? size.rows / 2))
         checkLinesBack()
     }
 
@@ -282,7 +285,7 @@ public final class TerminalStore {
     public func scrollToLatest() {
         guard status == .interactive else { return }
         // Herdr scrolls up to 500 lines at a time.
-        for _ in 0...(linesBack / 500) { send(.scroll(up: false, lines: 500)) }
+        for _ in 0...(linesBack / 500) { send(.scroll(up: false, lines: 500, column: size.columns / 2, row: size.rows / 2)) }
         if linesBack != 0 { linesBack = 0 }
         checkLinesBack()
     }

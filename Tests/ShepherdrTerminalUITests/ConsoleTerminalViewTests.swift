@@ -140,7 +140,7 @@ struct ConsoleTerminalViewTests {
     @Test func theWheelScrollsWholeLinesAtMostOnceAFrame() async throws {
         let view = ConsoleTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
         var sent: [String] = []
-        view.onScroll = { up, lines in sent.append("\(up ? "up" : "down") \(lines)") }
+        view.onScroll = { up, lines, _, _ in sent.append("\(up ? "up" : "down") \(lines)") }
         view.scroll(lines: 0.4, startsGesture: true)
         #expect(sent.isEmpty)
         // A whole line goes at once; what follows within the frame waits for it to end.
@@ -154,6 +154,27 @@ struct ConsoleTerminalViewTests {
         view.scroll(lines: -1.2)
         try await Task.sleep(for: .milliseconds(60))
         #expect(sent == ["up 1", "up 3", "down 1"])
+    }
+
+    @Test func theWheelTurnsAtTheCellUnderThePointer() async throws {
+        let view = ConsoleTerminalView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        view.show(TerminalFrame(bytes: Data("\u{1b}[2J".utf8), columns: 20, rows: 8, isFull: true))
+        var sent: [String] = []
+        view.onScroll = { up, lines, column, row in sent.append("\(up ? "up" : "down") \(lines) at \(column),\(row)") }
+        let cell = view.cellSize
+        // Points run up from the bottom of the view; rows count down from its top.
+        let point = NSPoint(x: cell.width * 7.5, y: view.bounds.height - cell.height * 3.5)
+        let under = view.nearestCell(to: point)
+        #expect(under.row == 3 && under.column == 7)
+        // In the margin past the last whole cell, the nearest cell.
+        let corner = view.nearestCell(to: NSPoint(x: view.bounds.width - 1, y: 1))
+        #expect(corner.row == 7 && corner.column == 19)
+        view.scroll(lines: 2, at: under, startsGesture: true)
+        #expect(sent == ["up 2 at 7,3"])
+        // Without a pointer, the middle of the screen.
+        try await Task.sleep(for: .milliseconds(60))
+        view.scroll(lines: -1)
+        #expect(sent == ["up 2 at 7,3", "down 1 at 10,4"])
     }
 
     @Test func framesSkipSynchronizedOutput() {

@@ -57,7 +57,7 @@ public final class TerminalHolder {
         // Herdr keeps the history and paints whatever part of it is shown, so the view keeps none:
         // lines a resize pushed out would only be a stale copy to scroll into, hiding live output.
         view.getTerminal().changeHistorySize(0)
-        view.onScroll = { [weak store] up, lines in store?.scroll(up: up, lines: lines) }
+        view.onScroll = { [weak store] up, lines, column, row in store?.scroll(up: up, lines: lines, column: column, row: row) }
         view.onClick = { [weak store] column, row in store?.click(column: column, row: row) }
         store.display = { [weak view] frame in view?.show(frame) }
         store.resetDisplay = { [weak view] in view?.resetScreen() }
@@ -256,8 +256,9 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
     var resolveSession: ((_ row: [Character], _ column: Int) -> URL?)?
     var onResources: ((_ found: [SessionResource]) -> Void)?
     var onDropFiles: ((_ files: [URL]) -> Void)?
-    /// Scrolls Herdr's history: up toward earlier output, by whole lines.
-    var onScroll: ((_ up: Bool, _ lines: Int) -> Void)?
+    /// Scrolls Herdr's history: up toward earlier output, by whole lines. A program that reads the
+    /// mouse scrolls what it shows at the zero-based cell under the pointer instead.
+    var onScroll: ((_ up: Bool, _ lines: Int, _ column: Int, _ row: Int) -> Void)?
     /// Passes a click on a cell to the program, for programs that read the mouse.
     var onClick: ((_ column: Int, _ row: Int) -> Void)?
     /// The view joined or left a window: whether it can be seen may have changed.
@@ -268,6 +269,8 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
     var onClose: (() -> Void)?
     /// Lines the wheel turned that are not sent yet; fractions wait for more turning.
     private var pendingScroll: CGFloat = 0
+    /// The cell the pointer was over when the wheel last turned.
+    private var scrollCell: (row: Int, column: Int)?
     private var scrollSendScheduled = false
     private var cellMetrics: (font: NSFont, size: CGSize)?
     private var scanPending = false
@@ -584,22 +587,34 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
         return size
     }
 
+    /// The cell under a point of the view, or the nearest one when the point is in the margin
+    /// past the last whole cell.
+    func nearestCell(to point: NSPoint) -> (row: Int, column: Int) {
+        let terminal = getTerminal(), size = cellSize
+        let column = Int(max(0, point.x) / size.width), row = Int(max(0, bounds.height - point.y) / size.height)
+        return (max(0, min(row, terminal.rows - 1)), max(0, min(column, terminal.cols - 1)))
+    }
+
     /// The wheel and the trackpad scroll Herdr's history. Returns whether the event was the terminal's.
     private func handleScroll(_ event: NSEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
         guard event.window === window, !isHiddenOrHasHiddenAncestor, bounds.contains(point), onScroll != nil else { return false }
         // A trackpad reports points; a mouse wheel reports notches, three lines each.
         scroll(lines: event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / cellSize.height : event.scrollingDeltaY * 3,
-               startsGesture: event.phase == .began)
+               at: nearestCell(to: point), startsGesture: event.phase == .began)
         return true
     }
 
-    /// Turns the history by some lines, toward earlier output when positive.
-    func scroll(lines: CGFloat, startsGesture: Bool = false) {
+    /// Turns the history by some lines, toward earlier output when positive. A program that reads
+    /// the mouse gets the turn at the cell given, the one under the pointer, or else at the middle
+    /// of the screen: Herdr would otherwise give it at the top-left cell, where Codex, for one, pins
+    /// a prompt that doesn't scroll.
+    func scroll(lines: CGFloat, at cell: (row: Int, column: Int)? = nil, startsGesture: Bool = false) {
         guard lines != 0 else { return }
         // A new gesture, or a turn the other way, starts counting afresh.
         if startsGesture || (lines > 0) != (pendingScroll > 0) { pendingScroll = 0 }
         pendingScroll += lines
+        scrollCell = cell
         if !scrollSendScheduled { sendScroll() }
     }
 
@@ -608,7 +623,9 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
         let lines = Int(pendingScroll)
         guard lines != 0 else { return }
         pendingScroll -= CGFloat(lines)
-        onScroll?(lines > 0, abs(lines))
+        let terminal = getTerminal()
+        let cell = scrollCell ?? (row: terminal.rows / 2, column: terminal.cols / 2)
+        onScroll?(lines > 0, abs(lines), cell.column, cell.row)
         scrollSendScheduled = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 60) { [weak self] in
             self?.scrollSendScheduled = false
