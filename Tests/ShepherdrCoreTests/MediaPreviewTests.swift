@@ -84,6 +84,12 @@ struct MediaPreviewTests {
         let paused = try sample(rendered)
         #expect(rgb.red > 220 && rgb.green < 30 && rgb.blue < 30,
                 "Expected a red final hold. Decoded sRGB \(rgb), first paused hold \(paused)")
+        // The first and last holds use the same picture. An implicit NTSC
+        // profile on a paused hold can shift its colour relative to the MP4.
+        let encoded = try sample(final.image)
+        #expect(abs(paused.red - encoded.red) < 12 && abs(paused.green - encoded.green) < 12
+                && abs(paused.blue - encoded.blue) < 12,
+                "The paused hold \(paused) and encoded hold \(encoded) should match.")
         await #expect(throws: MediaProblem.self) { try await preview.export(to: output) }
     }
 

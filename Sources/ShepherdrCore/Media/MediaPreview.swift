@@ -269,6 +269,12 @@ public final class MediaPreview {
         let video = AVMutableVideoComposition()
         video.renderSize = PreviewStill.size
         video.frameDuration = PreviewStill.frameDuration
+        // The intermediate stills track can default to Composite NTSC when a
+        // paused frame is decoded, while the 720p MP4 defaults to Rec. 709.
+        // Give the player, image generator and exporter the same SDR target.
+        video.colorPrimaries = AVVideoColorPrimaries_ITU_R_709_2
+        video.colorTransferFunction = AVVideoTransferFunction_ITU_R_709_2
+        video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         if composite { video.customVideoCompositorClass = MediaCompositor.self }
         video.instructions = edits
         let item = AVPlayerItem(asset: composition)
