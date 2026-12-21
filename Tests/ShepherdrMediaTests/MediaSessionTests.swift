@@ -466,44 +466,6 @@ extension MediaSessionTests {
         #expect(!standalone.isVisible)
     }
 
-    @Test func resourceLayoutKeepsTheSameWebViewMountedInBothOrientations() async throws {
-        _ = NSApplication.shared
-        let workspace = SessionWorkspace()
-        workspace.browser.newTab()
-        let page = try #require(workspace.browser.selected)
-        let web = try #require(page.webView)
-        let resources = ResourcesPanel(workspace: workspace, checks: ChecksMonitor())
-        let view = NSHostingView(rootView: BrowserPanel(browser: workspace.browser, resources: resources))
-        view.sizingOptions = []
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.contentView = view
-        defer { window.contentView = nil; workspace.browser.close(page) }
-
-        func layout(_ fits: (CGSize) -> Bool) async throws {
-            let deadline = ContinuousClock.now.advanced(by: .seconds(4))
-            repeat {
-                view.layoutSubtreeIfNeeded()
-                if web.window === window && fits(web.frame.size) { return }
-                try await Task.sleep(for: .milliseconds(16))
-            } while ContinuousClock.now < deadline
-            throw MediaProblem("The browser page did not reach its expected size.")
-        }
-
-        try await layout { $0.width > 350 && $0.width < 600 && $0.height > 400 }
-        let host = try #require(web.superview)
-        workspace.toggleResources()
-        try await layout { $0.width > 700 }
-        #expect(web.superview === host && page.isShown)
-        workspace.toggleResources()
-        window.setContentSize(NSSize(width: 300, height: 500))
-        try await layout { $0.width > 280 && $0.height > 180 && $0.height < 350 }
-        #expect(web.superview === host && page.isShown)
-        workspace.toggleResources()
-        try await layout { $0.width > 280 && $0.height > 400 }
-        #expect(web.superview === host && workspace.browser.selected === page)
-    }
-
     @Test func panelChangesKeepBrowserAndFileTabsAndCancelPendingNavigation() throws {
         _ = NSApplication.shared
         let folder = try localFolder()
@@ -529,9 +491,50 @@ extension MediaSessionTests {
     }
 }
 
-// Files mounts the same main-window Markdown editor used by the tab and undo tests.
-// Run those windows one at a time so they cannot take each other's selection and undo state.
+// Serialize the hosted session, browser and Markdown windows so AppKit can settle
+// each layout without another test taking over the main window or its undo state.
 extension MarkdownEditorTests {
+    @Test func resourceLayoutKeepsTheSameWebViewMountedInBothOrientations() async throws {
+        _ = NSApplication.shared
+        let workspace = SessionWorkspace()
+        workspace.browser.newTab()
+        let page = try #require(workspace.browser.selected)
+        let web = try #require(page.webView)
+        let resources = ResourcesPanel(workspace: workspace, checks: ChecksMonitor())
+        let view = NSHostingView(rootView: BrowserPanel(browser: workspace.browser, resources: resources))
+        view.sizingOptions = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 500),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.contentView = view
+        defer { window.contentView = nil; workspace.browser.close(page) }
+
+        func layout(_ state: String, _ fits: (CGSize) -> Bool) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+            while true {
+                view.layoutSubtreeIfNeeded()
+                if web.window === window && fits(web.frame.size) { return }
+                // A busy main actor can resume after the deadline with a valid layout.
+                guard ContinuousClock.now < deadline else {
+                    throw MediaProblem("Browser layout \(state) timed out. Host \(view.frame.size), page \(web.frame.size), mounted \(web.window === window).")
+                }
+                try await Task.sleep(for: .milliseconds(16))
+            }
+        }
+
+        try await layout("side by side") { $0.width > 350 && $0.width < 600 && $0.height > 400 }
+        let host = try #require(web.superview)
+        workspace.toggleResources()
+        try await layout("wide page") { $0.width > 700 }
+        #expect(web.superview === host && page.isShown)
+        workspace.toggleResources()
+        window.setContentSize(NSSize(width: 300, height: 500))
+        try await layout("stacked") { $0.width > 280 && $0.height > 180 && $0.height < 350 }
+        #expect(web.superview === host && page.isShown)
+        workspace.toggleResources()
+        try await layout("narrow page") { $0.width > 280 && $0.height > 400 }
+        #expect(web.superview === host && workspace.browser.selected === page)
+    }
+
     @Test func changingPanelsKeepsTheSameLiveTerminalAndTheSameAgent() async throws {
         _ = NSApplication.shared
         let folder = try localFolder()

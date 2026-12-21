@@ -3,8 +3,18 @@ import ImageIO
 import Testing
 @testable import ShepherdrCore
 
-@MainActor
+// Limit simultaneous AVFoundation exports on smaller, virtualized Mac runners.
+@MainActor @Suite(.serialized)
 struct MediaPreviewTests {
+    // Use the same named space to create fixtures and read decoded frames.
+    // Device RGB can differ between a display and a headless Mac.
+    private func bitmap(_ width: Int, _ height: Int) throws -> CGContext {
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        return try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: width * 4, space: space,
+                                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.noneSkipLast.rawValue))
+    }
+
     private func folder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
@@ -17,8 +27,7 @@ struct MediaPreviewTests {
     }
 
     private func redImage(_ url: URL) throws {
-        let canvas = try #require(CGContext(data: nil, width: 16, height: 9, bitsPerComponent: 8, bytesPerRow: 0,
-                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let canvas = try bitmap(16, 9)
         canvas.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
         canvas.fill(CGRect(x: 0, y: 0, width: 16, height: 9))
         let file = try #require(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
@@ -68,11 +77,13 @@ struct MediaPreviewTests {
         try await preview.export(to: output)
         let final = try await MediaSamples.frame(output, at: MediaTime(seconds: 0.95), maxSize: 64)
         #expect(final.width == 1280 && final.height == 720)
-        let pixel = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
-                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let pixel = try bitmap(1, 1)
         pixel.draw(final.image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         let bytes = try #require(pixel.data?.assumingMemoryBound(to: UInt8.self))
-        #expect(bytes[0] > 220 && bytes[1] < 30 && bytes[2] < 30)
+        let rgb = (red: bytes[0], green: bytes[1], blue: bytes[2])
+        let paused = try sample(rendered)
+        #expect(rgb.red > 220 && rgb.green < 30 && rgb.blue < 30,
+                "Expected a red final hold. Decoded sRGB \(rgb), first paused hold \(paused)")
         await #expect(throws: MediaProblem.self) { try await preview.export(to: output) }
     }
 
@@ -162,15 +173,14 @@ struct MediaPreviewTests {
 
 extension MediaPreviewTests {
     /// Count white caption pixels and sample the centre independently of row orientation.
-    private func sample(_ image: CGImage) throws -> (white: Int, red: Int, green: Int) {
+    private func sample(_ image: CGImage) throws -> (white: Int, red: Int, green: Int, blue: Int) {
         let w = 320, h = 180
-        let canvas = try #require(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                           space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let canvas = try bitmap(w, h)
         canvas.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let p = try #require(canvas.data?.assumingMemoryBound(to: UInt8.self))
         let whites = stride(from: 0, to: w * h * 4, by: 4).filter { p[$0] > 180 && p[$0 + 1] > 180 && p[$0 + 2] > 180 }
         let center = 4 * (w * (h / 2) + w / 2)
-        return (whites.count, Int(p[center]), Int(p[center + 1]))
+        return (whites.count, Int(p[center]), Int(p[center + 1]), Int(p[center + 2]))
     }
 
     @Test func timedWordsAndEffectsAreInBothPausedCompositionAndMovie() async throws {
@@ -257,8 +267,12 @@ extension MediaPreviewTests {
             #expect(abs(try await asset.load(.duration).seconds - 0.5) < 0.04)
             #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
             let pixel = try sample(try await MediaSamples.frame(url, at: MediaTime(seconds: 0.3), maxSize: 640).image)
-            if n == 1 { #expect(pixel.red > 200 && pixel.green < 30 && pixel.white == 0) }
-            else { #expect(pixel.white > 24 && abs(pixel.red - pixel.green) < 10) }
+            if n == 1 {
+                #expect(pixel.red > 200 && pixel.green < 30 && pixel.blue < 30 && pixel.white == 0,
+                        "Expected red without captions in step one. Decoded sRGB \(pixel)")
+            } else {
+                #expect(pixel.white > 24 && abs(pixel.red - pixel.green) < 10)
+            }
         }
         await #expect(throws: MediaProblem.self) { try await preview.exportPresentation(project, to: deck) }
         var changed = project
