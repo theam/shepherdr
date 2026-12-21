@@ -44,6 +44,28 @@ struct MediaPreviewTests {
         try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
     }
 
+    @Test func aGeneratedHoldCarriesItsColourSpaceBeforeComposition() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let image = root.appendingPathComponent("red.png")
+        try redImage(image)
+        let file = root.appendingPathComponent("hold.mov")
+        let range = CMTimeRange(start: .zero, duration: CMTime(value: 15, timescale: 30))
+        let hold = PreviewStill(range: range, label: "Red", image: image, card: nil)
+        _ = try await PreviewStill.write([hold], until: range.end, to: file)
+        // The exporter can inherit the source track's tags independently of the
+        // composition. Check the actual writer output, before any playback.
+        let asset = MediaFiles.avAsset(file)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let format = try #require(try await track.load(.formatDescriptions).first)
+        func tag(_ key: CFString) -> String? {
+            CMFormatDescriptionGetExtension(format, extensionKey: key) as? String
+        }
+        #expect(tag(kCMFormatDescriptionExtension_ColorPrimaries) == AVVideoColorPrimaries_ITU_R_709_2)
+        #expect(tag(kCMFormatDescriptionExtension_TransferFunction) == AVVideoTransferFunction_ITU_R_709_2)
+        #expect(tag(kCMFormatDescriptionExtension_YCbCrMatrix) == AVVideoYCbCrMatrix_ITU_R_709_2)
+    }
+
     @Test func sourceTrimRotationAndFinalStillSurviveTheDraftExport() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

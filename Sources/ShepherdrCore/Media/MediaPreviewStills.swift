@@ -13,8 +13,15 @@ struct PreviewStill: Sendable {
 
     static func write(_ stills: [Self], until end: CMTime, to url: URL) async throws -> [Self] {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Tag the source as well as the composition. On macOS 15 the MP4
+        // exporter can inherit an untagged JPEG track's NTSC interpretation.
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.jpeg, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height)
+            AVVideoCodecKey: AVVideoCodecType.jpeg, AVVideoWidthKey: Int(size.width), AVVideoHeightKey: Int(size.height),
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ]
         ])
         // A multiple of 30 keeps the last sample on the output grid. At 24,000 ticks/s
         // even a single 24-hour hold fits the writer's sample-duration field.
@@ -78,10 +85,11 @@ struct PreviewStill: Sendable {
         }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let size = Self.size
-        guard let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width),
-                                      height: Int(size.height), bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-                                      space: CGColorSpaceCreateDeviceRGB(),
-                                      bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
+        guard let space = CGColorSpace(name: CGColorSpace.itur_709),
+              let context = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: Int(size.width),
+                                     height: Int(size.height), bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+                                     space: space,
+                                     bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue)
         else { throw MediaProblem("Cannot draw the stills track.") }
         let bounds = CGRect(origin: .zero, size: size)
         context.setFillColor(gray: 0, alpha: 1)

@@ -49,14 +49,6 @@ private actor QueueClient: HerdrClient {
 struct MediaSessionTests {
     private let root = URL(fileURLWithPath: "/private/tmp/Orbit", isDirectory: true)
 
-    private func waitForStudio(_ studio: MediaStudio) async throws {
-        let limit = ContinuousClock.now.advanced(by: .seconds(8))
-        while studio.busy != nil {
-            guard ContinuousClock.now < limit else { throw MediaProblem("Studio is still busy.") }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-    }
-
     @Test func aScriptOnlyFolderCanRequestAStoryboardWithoutSendingAnotherFoldersBrief() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first"), second = root.appendingPathComponent("second")
@@ -70,15 +62,15 @@ struct MediaSessionTests {
         let row = try #require(cluster.agents.first)
         let studio = MediaStudio()
         studio.open(first)
-        try await waitForStudio(studio)
+        await studio.waitForJob()
         #expect(!studio.canSave)
         studio.storyboardBrief = "private draft"
         studio.open(second, from: row)
-        try await waitForStudio(studio)
+        await studio.waitForJob()
         #expect(studio.storyboardBrief.isEmpty && studio.catalog?.hasFiles == true)
         #expect(studio.catalog?.assets.isEmpty == true)
         studio.requestBoard(importing: true, through: cluster)
-        try await waitForStudio(studio)
+        await studio.waitForJob()
         let prompt = try #require(await client.prompts.first)
         #expect(prompt.contains("shepherdr-storyboard-import") && !prompt.contains("private draft"))
         #expect(studio.storyboardAuthor == "lead")
@@ -92,7 +84,8 @@ struct MediaSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let studio = MediaStudio()
         studio.open(root)
-        try await waitForStudio(studio)
+        await studio.waitForJob()
+        #expect(studio.busy == nil && studio.problem == nil)
         #expect(!studio.hasNewStoryboard)
         let incoming = MediaProject(shots: [MediaShot(number: "s01", title: "Terminal")])
         _ = try await MediaRepository(root: root).save(incoming, replacing: nil)
@@ -173,11 +166,10 @@ struct MediaSessionTests {
         let row = try #require(cluster.agents.first { $0.name == "editor" })
         let studio = MediaStudio(), repo = MediaRepository(root: root)
         studio.open(root, from: row)
-        let limit = ContinuousClock.now.advanced(by: .seconds(8))
-        while studio.busy != nil && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(5)) }
+        await studio.waitForJob()
         #expect(await client.prompts.isEmpty)
         studio.requestBoard(importing: false, brief: "Signal\nReturn", through: cluster)
-        while studio.busy != nil && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(5)) }
+        await studio.waitForJob()
         #expect(studio.requestedStoryboard && !studio.canSave)
         #expect(try await repo.read() == nil)
         let prompt = try #require(await client.prompts.first)
@@ -187,6 +179,7 @@ struct MediaSessionTests {
         _ = try await repo.save(project, replacing: nil)
         let observation = Task { await studio.monitor() }
         defer { observation.cancel() }
+        let limit = ContinuousClock.now.advanced(by: .seconds(8))
         while studio.project.id != project.id && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(10)) }
         #expect(studio.project == project)
         #expect(!studio.requestedStoryboard && !studio.isDirty && !studio.diskChanged)

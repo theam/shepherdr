@@ -58,7 +58,7 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         cache.countLimit = 32
         return cache
     }()
-    private let space = CGColorSpaceCreateDeviceRGB()
+    private let space = CGColorSpace(name: CGColorSpace.itur_709)
     var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
     }
@@ -70,7 +70,7 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
         autoreleasepool {
-            guard let edit = request.videoCompositionInstruction as? MediaInstruction,
+            guard let space, let edit = request.videoCompositionInstruction as? MediaInstruction,
                   let input = request.sourceFrame(byTrackID: edit.track),
                   let output = request.renderContext.newPixelBuffer() else {
                 request.finish(with: MediaProblem("Missing frame or output buffer while rendering the edit."))
@@ -126,8 +126,8 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         let scale = min(1, 1080 / max(1, width))
         let w = Int(ceil(width * scale)) + 48, h = 78
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        guard let space, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.setFillColor(gray: 0, alpha: 0.74)
         ctx.addPath(CGPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerWidth: 13, cornerHeight: 13, transform: nil))
         ctx.fillPath()

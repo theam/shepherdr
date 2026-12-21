@@ -29,7 +29,9 @@ private actor StudioClient: HerdrClient {
     }
 }
 
-@MainActor
+// Each end-to-end case can open multiple players and export a real clip.
+// Avoid competing for the runner's decoders across unrelated editor tests.
+@MainActor @Suite(.serialized)
 struct MediaStudioTests {
     private func folder() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
