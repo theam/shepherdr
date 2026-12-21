@@ -2,36 +2,45 @@ import AppKit
 import SwiftUI
 import ShepherdrCore
 
-/// The links a session has produced, at hand: pull requests, issues and Claude artifacts, the most
-/// mentioned and opened first, ten of each until you ask for more. Clicking one opens it in the
-/// session's browser.
+/// A session's links stay beside its web page while the user navigates.
 struct ResourcesPanel: View {
     let workspace: SessionWorkspace
     let checks: ChecksMonitor
     private static let shown = 10
-    @ViewState private var expanded = Set<SessionResource.Kind>()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ConsoleHeader(title: "Resources", trailing: "\(workspace.visibleResources.count)")
-                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 6)
+        if workspace.visibleResources.isEmpty {
+            VStack(spacing: 6) {
+                Image(systemName: "bookmark").font(.system(size: 17))
+                Text("No resources yet").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
+                Text("Use the bookmark beside the address to save a link here.")
+                    .font(.system(size: 11)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260)
+            }
+            .multilineTextAlignment(.center).foregroundStyle(Theme.dim).padding(8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let selected = workspace.browser.selected?.resourceKey
+            let open = Set(workspace.browser.tabs.compactMap(\.resourceKey))
             ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(SessionResource.Kind.allCases, id: \.self) { kind in
                         let items = SessionResources.ranked(workspace.resources, kind: kind)
                         if !items.isEmpty {
-                            let isExpanded = expanded.contains(kind)
-                            Text(kind.title.uppercased()).font(Theme.mono(9, .semibold)).tracking(1)
-                                .foregroundStyle(Theme.faint)
-                                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 3)
-                            ForEach(isExpanded ? items : Array(items.prefix(Self.shown))) { resource in row(resource) }
+                            let isExpanded = workspace.expandedResourceKinds.contains(kind)
+                            Text(kind.title.uppercased()).font(Theme.mono(10, .semibold)).tracking(1)
+                                .foregroundStyle(Theme.dim)
+                                .padding(.horizontal, 10).padding(.top, 11).padding(.bottom, 4)
+                            ForEach(isExpanded ? items : Array(items.prefix(Self.shown))) { resource in
+                                row(resource, selected: selected == resource.key, isOpen: open.contains(resource.key))
+                            }
                             if items.count > Self.shown {
                                 Button {
-                                    if isExpanded { expanded.remove(kind) } else { expanded.insert(kind) }
+                                    if isExpanded { workspace.expandedResourceKinds.remove(kind) }
+                                    else { workspace.expandedResourceKinds.insert(kind) }
                                 } label: {
                                     Text(isExpanded ? "▴ fewer" : "▾ \(items.count - Self.shown) more")
-                                        .font(Theme.mono(9.5)).foregroundStyle(Theme.dim)
-                                        .padding(.horizontal, 12).padding(.vertical, 4)
+                                        .font(Theme.mono(11)).foregroundStyle(Theme.phosphor)
+                                        .padding(.horizontal, 14).padding(.vertical, 5)
                                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -42,33 +51,41 @@ struct ResourcesPanel: View {
                 .padding(.bottom, 12)
             }
         }
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(Theme.panel)
     }
 
-    private func row(_ resource: SessionResource) -> some View {
-        let isOpen = workspace.browser.isVisible && workspace.browser.selected?.url == resource.url
+    private func row(_ resource: SessionResource, selected: Bool, isOpen: Bool) -> some View {
+        let namedLink = resource.kind == .link && resource.title != nil
         return Button { workspace.open(resource) } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 7) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(Self.glyph(resource.kind)).font(Theme.mono(10.5, .bold))
                     .foregroundStyle(tint(of: resource)).frame(width: 12)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 5) {
-                        Text(resource.name).font(Theme.mono(11, .medium)).lineLimit(1).truncationMode(.middle)
-                            .foregroundStyle(isOpen ? Theme.text : Theme.text.opacity(0.82))
+                        Text(namedLink ? resource.title ?? resource.name : resource.name)
+                            .font(Theme.mono(11, .medium)).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(selected ? Theme.phosphor : Theme.text)
                         ChecksMark(state: checks.checks[resource.key]?.state).font(Theme.mono(10, .bold))
                     }
-                    Text(resource.title ?? resource.url.host() ?? "").font(Theme.mono(9.5))
-                        .foregroundStyle(resource.title == nil ? Theme.faint : Theme.dim).lineLimit(1).truncationMode(.tail)
+                    if let subtitle = namedLink ? resource.name : resource.title ?? resource.url.host() {
+                        Text(subtitle).font(.system(size: 11))
+                            .foregroundStyle(Theme.dim).lineLimit(2).truncationMode(.tail)
+                    }
                 }
                 Spacer(minLength: 0)
+                if isOpen && !selected {
+                    Image(systemName: "rectangle.on.rectangle").font(.system(size: 10)).foregroundStyle(Theme.dim)
+                        .accessibilityLabel("Open in a tab")
+                }
             }
-            .padding(.horizontal, 12).padding(.vertical, 5)
-            .background(isOpen ? Theme.raised : .clear)
-            .overlay(alignment: .leading) { Rectangle().fill(Theme.phosphor).frame(width: 2).opacity(isOpen ? 1 : 0) }
+            .padding(.horizontal, 9).padding(.vertical, 6)
+            .background(selected ? Theme.phosphor.opacity(0.10) : .clear)
+            .overlay(alignment: .leading) {
+                if selected { Rectangle().fill(Theme.phosphor).frame(width: 2) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .help(help(for: resource))
         .contextMenu {
             Button("Open") { workspace.open(resource) }

@@ -216,6 +216,10 @@ struct SessionSidebar: View {
                     .disabled(!model.canStartNewSession(besides: shell.id))
                 Button("Show Folder in Finder") { model.showFolder(of: shell.id) }
                     .disabled(shell.id.machineID != Machine.local.id)
+                if shell.id.machineID == Machine.local.id {
+                    Button("Open as Production Folder…") { model.prepareStoryboard(for: shell.id) }
+                        .disabled(shell.isStale)
+                }
                 if grouped {
                     Divider()
                     Button("Remove from Group") { model.moveToGroup(shell.id, nil) }
@@ -420,6 +424,13 @@ private struct SessionRowView: View {
                     if showsMachine {
                         Text("@\(row.machineName)").font(Theme.mono(10)).foregroundStyle(Theme.faint).lineLimit(1)
                     }
+                    if model.mediaSessions.hasStoryboard(row) {
+                        Image(systemName: "movieclapper.fill")
+                            .font(.system(size: 12, weight: .medium)).fixedSize()
+                            .foregroundStyle(model.mediaSessions.hasEdits(for: row) ? Theme.amber : Theme.cyan)
+                            .help("Video or presentation · Storyboard available (⌥⌘3)")
+                            .accessibilityLabel("Storyboard available")
+                    }
                     MailMark(session: row.id, courier: model.courier)
                     if row.agent.isUnrecorded && !row.isStale {
                         Image(systemName: "exclamationmark.arrow.circlepath").font(.system(size: 9)).foregroundStyle(Theme.faint)
@@ -508,6 +519,16 @@ private struct SessionRowView: View {
             .disabled(!model.canStartNewSession(besides: row.id))
         Button("Show Folder in Finder") { model.showFolder(of: row.id) }
             .disabled(row.id.machineID != Machine.local.id)
+        if row.id.machineID == Machine.local.id {
+            if model.mediaSessions.enabled[row.id] != nil {
+                Button("Close Storyboard") { model.leaveSlopcore(row.id) }
+            } else if model.mediaSessions.hasStoryboard(row) {
+                Button("Open Storyboard") { model.toggleSlopcore(row.id) }
+            } else {
+                Button("Prepare Storyboard…") { model.prepareStoryboard(for: row.id) }
+                    .disabled(!model.mediaSessions.eligible(row))
+            }
+        }
         Divider()
         PriorityMenu(item: item, model: model)
         Divider()
@@ -554,6 +575,7 @@ private struct SessionRowView: View {
     private var accessibilityText: String {
         var text = isNested ? "" : "Priority \(row.manualPriority), "
         text += "\(row.workspace), \(row.title), \(model.status(of: row).label)"
+        if model.mediaSessions.hasStoryboard(row) { text += ", video or presentation with storyboard" }
         if tree.nestedCount > 0 { text += ", waits for \(tree.nestedCount)" + (tree.isCollapsed ? ", hidden" : "") }
         let background = model.backgroundCommands(of: row)
         if !background.isEmpty { text += ", left running: " + background.map(\.command).joined(separator: ", ") }

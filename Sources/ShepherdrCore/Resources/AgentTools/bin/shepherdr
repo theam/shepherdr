@@ -657,7 +657,7 @@ cmd_open() {
         open_json=",\"path\":$path_json,\"files\":[${files_json}]"
     fi
     finish_letter open "$open_json"
-    say "Shepherdr opens it in this session's browser. From another machine it opens a copy, which may wait for the user to let it through."
+    say "Shepherdr shows it in Browser or Files beside the terminal. From another machine it opens a copy once the user allows it."
 }
 
 cmd_notify() {
@@ -693,7 +693,11 @@ tools_version() {
 }
 
 cmd_skill() {
-    cat "$tools/skills/shepherdr/SKILL.md" 2>/dev/null || fail "The skill is missing from $tools/skills."
+    case ${1:-shepherdr} in
+    shepherdr | shepherdr-storyboard-new | shepherdr-storyboard-import)
+        cat "$tools/skills/${1:-shepherdr}/SKILL.md" 2>/dev/null || fail "The skill is missing from $tools/skills." ;;
+    *) usage_error "Unknown skill: $1" ;;
+    esac
 }
 
 cmd_help() {
@@ -717,10 +721,14 @@ Usage:
   shepherdr resume [NAME...]           Stop waiting for them, or for all
   shepherdr close [--force] [NAME...]  Ask the user to close sessions, or this one
   shepherdr pin URL [--title TEXT]     Add a link to this session's resources
-  shepherdr open URL|FILE              Open a page or a file in this session's browser
+  shepherdr open URL|FILE              Open a page or file beside this session’s terminal
   shepherdr notify MESSAGE             Show the user a notification
   shepherdr status                     This machine, this pane and letters not collected yet
-  shepherdr skill                      Print the instructions for agents
+  shepherdr storyboard new [--title NAME] [--scene TITLE]... [--presentation] [--write]
+  shepherdr storyboard import [--title NAME] [--presentation] [--write]
+                                       Draft storyboard.json here for Slopcore Mode (optional Python 3)
+  shepherdr skill [NAME]               Print shepherdr, shepherdr-storyboard-new or
+                                       shepherdr-storyboard-import instructions
   shepherdr version
 
 Nothing here connects to the user's Mac: letters wait in ~/.shepherdr/outbox until Shepherdr
@@ -742,7 +750,10 @@ pin) cmd_pin "$@" ;;
 open) cmd_open "$@" ;;
 notify) cmd_notify "$@" ;;
 status) cmd_status "$@" ;;
-skill) cmd_skill ;;
+skill) cmd_skill "$@" ;;
+storyboard)
+    command -v python3 >/dev/null 2>&1 || fail "Storyboard drafts need Python 3. See 'shepherdr skill shepherdr-storyboard-${1:-new}' for the JSON format."
+    exec python3 -I -S -B "$tools/skills/shepherdr-storyboard-import/scripts/storyboard.py" "$@" ;;
 version | --version) say "shepherdr $(tools_version) (protocol $PROTOCOL)" ;;
 help | --help | -h) cmd_help ;;
 *) usage_error "Unknown command: $command" ;;

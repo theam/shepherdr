@@ -1,8 +1,8 @@
 import Foundation
 
-/// The command line and skill Shepherdr installs on each machine, so agents there can start
-/// sessions and hand work back: `~/.shepherdr/bin/shepherdr`, a POSIX sh script that only needs
-/// Herdr, and a skill for Claude Code and Codex. Shepherdr carries them and sends them over the
+/// The command line and skills Shepherdr installs on each machine. The POSIX shell command
+/// only needs Herdr for session work. Storyboard drafts can also use an optional Python helper.
+/// Shepherdr carries the tools for Claude Code and Codex and sends them over the
 /// SSH connection it already uses; installing touches only `~/.shepherdr` and the agents' skill
 /// folders. No shell startup files, no `sudo`, no `PATH` changes.
 public enum AgentTools {
@@ -40,7 +40,7 @@ public enum AgentTools {
         /// The state file a Shepherdr wrote there last, within a week.
         public var state: Data?
 
-        /// An agent is installed without the skill, such as Codex installed after the tools.
+        /// An agent lacks one of the installed kit's skills, such as Codex installed later.
         public var lacksSkill: Bool { agents.contains { $0.isPresent && !$0.hasSkill } }
     }
 
@@ -77,6 +77,8 @@ public enum AgentTools {
 
     // MARK: Checking a machine
 
+    private static let storyboardSkills = "shepherdr-storyboard-new shepherdr-storyboard-import"
+
     /// One quick trip: the installed version, the revision of the machine list of the Shepherdr
     /// given first, the system, which agents are installed with or without the skill, and how
     /// many letters wait. It touches that list too: lists nobody checked in a week are left out,
@@ -100,6 +102,13 @@ public enum AgentTools {
     home() {
       if [ -d "$2" ]; then present=yes; else present=no; fi
       if [ -f "$2/skills/shepherdr/SKILL.md" ]; then skill=yes; else skill=no; fi
+      # Missing skills trigger automatic repairs. Older kits await the normal update policy.
+      if [ "$version" -ge 8 ] 2>/dev/null && [ "$version" -le 12 ]; then
+        for name in \(storyboardSkills); do
+          [ -f "$2/skills/$name/SKILL.md" ] || skill=no
+        done
+        [ -f "$root/skills/shepherdr-storyboard-import/scripts/storyboard.py" ] || skill=no
+      fi
       echo "shepherdr-agent $1 $present $skill"
     }
     home claude "$HOME/.claude"
@@ -161,7 +170,7 @@ public enum AgentTools {
 
     /// A script that installs the kit from itself, so it travels as one file on standard input.
     /// Files go into a folder beside the tools first and then into place, the version file last:
-    /// a half-finished install never looks complete. The skill is copied into each agent's own
+    /// a half-finished install never looks complete. Skills are copied into each agent's own
     /// skills folder, for the agents installed there. The machine list goes in on the same trip.
     static func installScript(_ kit: Kit, list: String?, instance: String) throws -> String {
         let fence = "SHEPHERDR_END_\(UUID().uuidString.replacingOccurrences(of: "-", with: ""))"
@@ -173,6 +182,15 @@ public enum AgentTools {
         set -e
         umask 077
         root="$HOME/.shepherdr"
+        for home in "$HOME/.claude" "${CODEX_HOME:-$HOME/.codex}"; do
+          for name in \(storyboardSkills); do
+            target="$home/skills/$name"
+            if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/.shepherdr-managed" ]; }; then
+              echo "A different skill already uses $target. Move it before installing." >&2
+              exit 1
+            fi
+          done
+        done
         stage="$root/.install-$$"
         rm -rf "$stage"
         mkdir -p "$stage" "$root/outbox"
@@ -193,19 +211,23 @@ public enum AgentTools {
           if [ -e "$stage/$part" ]; then mv "$stage/$part" "$root/$part"; fi
           rm -rf "$root/$part.old"
         done
-        printf '%s\\n' \(kit.version) > "$root/VERSION"
         rm -rf "$stage"
         skill() {
           [ -d "$2" ] || return 0
           mkdir -p "$2/skills"
-          rm -rf "$root/.skill-$$"
-          cp -R "$root/skills/shepherdr" "$root/.skill-$$"
-          rm -rf "$2/skills/shepherdr"
-          mv "$root/.skill-$$" "$2/skills/shepherdr"
+          for name in shepherdr \(storyboardSkills); do
+            [ -d "$root/skills/$name" ] || continue
+            rm -rf "$root/.skill-$$"
+            cp -R "$root/skills/$name" "$root/.skill-$$"
+            touch "$root/.skill-$$/.shepherdr-managed"
+            rm -rf "$2/skills/$name"
+            mv "$root/.skill-$$" "$2/skills/$name"
+          done
           echo "shepherdr-skill $1"
         }
         skill claude "$HOME/.claude"
         skill codex "${CODEX_HOME:-$HOME/.codex}"
+        printf '%s\\n' \(kit.version) > "$root/VERSION"
 
         """
         if let list { script += try writeListLines(list, instance: instance, fence: fence) }
@@ -271,6 +293,12 @@ public enum AgentTools {
     /// Removes the tools and their skills. Letters stay in `~/.shepherdr` until you delete it.
     static let uninstallScript = """
     root="$HOME/.shepherdr"
+    for home in "$HOME/.claude" "${CODEX_HOME:-$HOME/.codex}"; do
+      for name in \(storyboardSkills); do
+        target="$home/skills/$name"
+        if [ ! -L "$target" ] && [ -f "$target/.shepherdr-managed" ]; then rm -rf "$target"; fi
+      done
+    done
     rm -rf "$root/bin" "$root/skills" "$root/VERSION" "$root/machines" "$root/lists" "$root/state" \\
       "$HOME/.claude/skills/shepherdr" "${CODEX_HOME:-$HOME/.codex}/skills/shepherdr"
     echo shepherdr-removed

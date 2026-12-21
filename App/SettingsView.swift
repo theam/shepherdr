@@ -287,7 +287,7 @@ private struct ProjectsFolderField: View {
     }
 }
 
-/// The agent tools on each machine: the `shepherdr` command and its skill, which let agents start
+/// The agent tools on each machine include the `shepherdr` command and skills that let agents start
 /// sessions and hand work back through Shepherdr.
 private struct AgentSettings: View {
     @Bindable var model: AppModel
@@ -299,7 +299,7 @@ private struct AgentSettings: View {
     var body: some View {
         Form {
             Section {
-                Text("Agents use the shepherdr command and its skill for Claude Code and Codex to start sessions that Shepherdr links to theirs, and to hand work back. Shepherdr installs them over SSH, in ~/.shepherdr and the agents' skill folders. Machines never connect to this Mac: agents leave letters in ~/.shepherdr there, and Shepherdr collects them.")
+                Text("The shepherdr command and its skills let Claude Code and Codex start linked sessions, hand work back and create storyboards for Slopcore Mode. Shepherdr installs them over SSH, in ~/.shepherdr and the agents' skill folders. Machines never connect to this Mac: agents leave letters in ~/.shepherdr there, and Shepherdr collects them.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Machines") {
@@ -441,7 +441,7 @@ private struct AgentMachineRow: View {
     }
 
     private func details(_ check: AgentTools.Check) -> String {
-        let agents = check.agents.filter(\.isPresent).map { "\($0.name == "claude" ? "Claude Code" : "Codex") \($0.hasSkill ? "✓" : "without the skill")" }
+        let agents = check.agents.filter(\.isPresent).map { "\($0.name == "claude" ? "Claude Code" : "Codex") \($0.hasSkill ? "✓" : "missing skills")" }
         return ([check.system].compactMap { $0 } + agents + (check.waitingLetters > 0 ? ["\(check.waitingLetters) letters waiting"] : []))
             .joined(separator: " · ")
     }

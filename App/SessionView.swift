@@ -24,9 +24,17 @@ struct SessionView: View {
     @AppStorage("terminalFontSize") private var fontSize = 13.0
     @AppStorage("terminalFontFamily") private var fontFamily = ConsoleFonts.defaultFamily
     @AppStorage(ConsoleFonts.ligaturesKey) private var ligatures = false
-    @AppStorage("showsResources") private var showsResources = true
-    /// Compass's agent, beside its page: no browser, resources or holds of its own.
+    /// Compass provides its own browser and agent split.
     let isCompass: Bool
+    private var studio: MediaStudio? {
+        guard !isCompass, model.selectedID == id else { return nil }
+        return model.slopcoreStudio
+    }
+    private var panel: SessionPanel? {
+        guard !isCompass, let panel = workspace.panel, !panel.isProduction || studio != nil else { return nil }
+        return panel
+    }
+    private var isMedia: Bool { !isCompass && model.selectedID == id && model.showsStoryboard }
 
     init(context: SessionContext, model: AppModel, mode: TerminalMode, isCompass: Bool = false) {
         self.context = context
@@ -39,7 +47,7 @@ struct SessionView: View {
 
     private var id: Agent.ID { .init(machineID: context.machine.id, terminalID: context.target.terminalID) }
     /// The pane you work in.
-    private var paneID: Agent.ID { model.focusedPane(in: id) }
+    private var paneID: Agent.ID { isMedia ? id : model.focusedPane(in: id) }
 
     /// A pane's terminal: the session's own, or one of its splits'.
     private func holder(for pane: Agent.ID) -> TerminalHolder {
@@ -54,11 +62,14 @@ struct SessionView: View {
             Rectangle().fill(Theme.line).frame(height: 1)
             if !isCompass { RelationsPanel(id: id, model: model) }
             MailPanel(session: id, model: model)
-            HStack(spacing: 0) {
-                workArea
-                if showsResources && !isCompass && !workspace.visibleResources.isEmpty {
-                    Rectangle().fill(Theme.line).frame(width: 1)
-                    ResourcesPanel(workspace: workspace, checks: model.checksMonitor).frame(width: 230)
+            GeometryReader { area in
+                HStack(spacing: 0) {
+                    workArea
+                    if !isCompass {
+                        Rectangle().fill(Theme.line).frame(width: 1)
+                        SessionPanelRail(model: model, workspace: workspace, agent: context.agent,
+                                         selected: panel, compact: area.size.width < 760, select: togglePanel)
+                    }
                 }
             }
         }
@@ -79,12 +90,24 @@ struct SessionView: View {
         }
     }
 
+    private func togglePanel(_ destination: SessionPanel) {
+        switch destination {
+        case .browser, .files:
+            workspace.toggle(destination)
+        case .scenes, .preview:
+            model.toggleStoryboardPanel(destination, for: id)
+        }
+    }
+
     private var workArea: some View {
-        BrowserSplit(showsBrowser: workspace.browser.isVisible && !isCompass) {
+        BrowserSplit(showsBrowser: panel != nil,
+                     preferredShare: isMedia ? 0.67 : panel == .files ? 0.60 : 0.5) {
             VStack(spacing: 0) {
                 banners
                 if context.canConnect {
-                    if let split = model.split(of: id) { panes(split) } else { surface(of: id, split: false) }
+                    // The pane beside a review is always its named recipient, even when the
+                    // director previously focused another split in this session's tab.
+                    if !isMedia, let split = model.split(of: id) { panes(split) } else { surface(of: id, split: false) }
                 } else {
                     offline
                 }
@@ -92,12 +115,25 @@ struct SessionView: View {
                 bottomBar
             }
         } browser: {
-            BrowserPanel(browser: workspace.browser, profileMenu: model.browserProfileMenu(for: id))
+            switch panel {
+            case .browser:
+                BrowserPanel(browser: workspace.browser, profileMenu: model.browserProfileMenu(for: id),
+                             resources: ResourcesPanel(workspace: workspace, checks: model.checksMonitor))
+            case .files:
+                SessionFiles(workspace: workspace, root: model.localFolder(of: id), folderHelp: model.folderHelp(for: id)) {
+                    model.showFolder(of: id)
+                }
+            case .scenes, .preview:
+                if let studio {
+                    MediaWorkArea(model: model, studio: studio, workspace: workspace, preview: panel == .preview)
+                }
+            case nil:
+                EmptyView()
+            }
         }
     }
 
-    /// A pane's terminal. Its links open in the session's browser, and what it shows counts toward
-    /// the session's resources.
+    /// The live terminal for one pane.
     private func surface(of pane: Agent.ID, split: Bool) -> some View {
         let holder = holder(for: pane)
         let store = holder.store
@@ -173,44 +209,52 @@ struct SessionView: View {
             } else {
                 StateGlyph(status: model.status(for: id) ?? .shell)
             }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    Text(context.target.workspace).font(Theme.mono(14, .bold)).foregroundStyle(Theme.text).lineLimit(1)
-                    Text("›").font(Theme.mono(13)).foregroundStyle(Theme.faint)
-                    Text(context.title).font(Theme.mono(13)).foregroundStyle(Theme.text.opacity(0.75)).lineLimit(1)
-                }
-                HStack(spacing: 6) {
-                    Text(locationLine).font(Theme.mono(10)).foregroundStyle(Theme.faint).lineLimit(1).truncationMode(.middle)
-                    Text("·").font(Theme.mono(10)).foregroundStyle(Theme.faint)
-                    PaneIDButton(paneID: context.paneID, workspace: context.target.workspace, machine: context.machine.machine)
-                        .layoutPriority(1)
-                }
-            }
-            Spacer(minLength: 8)
+            sessionIdentity
+            Spacer(minLength: 0)
             if let agent = context.agent {
                 let background = model.backgroundCommands(of: agent)
                 if !background.isEmpty {
                     BackgroundLabel(commands: background)
                         .font(Theme.mono(10)).foregroundStyle(Theme.dim).frame(maxWidth: 220, alignment: .trailing)
                 }
-                AgentMark(program: agent.agent.program, style: .tag)
-                StateTag(status: model.status(of: agent))
+                HStack(spacing: 6) {
+                    AgentMark(program: agent.agent.program, style: .tag)
+                    StateTag(status: model.status(of: agent))
+                }.fixedSize()
             }
-            Button { model.showFolder(of: id) } label: { Image(systemName: "folder").font(.system(size: 10.5, weight: .semibold)) }
-                .buttonStyle(ConsoleButtonStyle(tint: Theme.dim))
-                .disabled(model.localFolder(of: id) == nil)
-                .help(model.folderHelp(for: id))
-                .accessibilityLabel("Show the session's folder in Finder")
-            lockButton
-            Button { showDetails.toggle() } label: { Text("i") }
-                .buttonStyle(ConsoleButtonStyle(tint: Theme.dim))
-                .help("Session details")
-                .popover(isPresented: $showDetails, arrowEdge: .bottom) {
-                    SessionDetails(context: context, cluster: model.cluster, browserProfile: browserProfileLine).frame(width: 320)
-                }
+            sessionControls
         }
-        .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 10)
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .frame(maxWidth: .infinity)
+        .frame(height: 56)
         .background(Theme.panel)
+    }
+
+    private var sessionIdentity: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(context.target.workspace).font(Theme.mono(14, .bold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text("›").font(Theme.mono(13)).foregroundStyle(Theme.faint)
+                Text(context.title).font(Theme.mono(13)).foregroundStyle(Theme.text.opacity(0.75)).lineLimit(1)
+            }
+            HStack(spacing: 6) {
+                Text(locationLine).font(Theme.mono(10)).foregroundStyle(Theme.faint).lineLimit(1).truncationMode(.middle)
+                Text("·").font(Theme.mono(10)).foregroundStyle(Theme.faint)
+                PaneIDButton(paneID: context.paneID, workspace: context.target.workspace, machine: context.machine.machine)
+                    .lineLimit(1).layoutPriority(1)
+            }
+        }
+    }
+
+    @ViewBuilder private var sessionControls: some View {
+        lockButton
+        Button { showDetails.toggle() } label: { Text("i") }
+            .buttonStyle(ConsoleButtonStyle(tint: Theme.dim))
+            .help("Session details")
+            .popover(isPresented: $showDetails, arrowEdge: .bottom) {
+                SessionDetails(context: context, cluster: model.cluster, browserProfile: browserProfileLine).frame(width: 320)
+            }
     }
 
     /// The browser's profile and why it's that one, when there is more than one.
@@ -223,7 +267,8 @@ struct SessionView: View {
     private var locationLine: String {
         let machine = context.machine.machine
         let place = machine.isLocal ? "local" : "\(machine.name) (\(machine.target ?? "ssh"))"
-        let directory = context.agent?.project ?? ""
+        let path = context.agent?.project ?? ""
+        let directory = machine.isLocal ? (path as NSString).abbreviatingWithTildeInPath : path
         return [place, "session \(machine.session)", directory].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
@@ -360,38 +405,30 @@ struct SessionView: View {
                       help: "Prompt editor for long prompts (⌘L)") { model.togglePromptEditor() }
             DictationButton(model: model, id: id, compact: compact)
             Rectangle().fill(Theme.line).frame(width: 1, height: 16).padding(.horizontal, compact ? 1 : 4)
-            key("esc", .escape, help: "Escape — interrupts most agents (⌘⎋)")
-            key("^C", .interrupt, help: "Control-C")
-            key("tab", .tab, help: "Tab")
-            key("↑", .up, help: "Up arrow")
-            key("↓", .down, help: "Down arrow")
-            key("⏎", .enter, help: "Return")
-            Spacer(minLength: 8)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) {
+                    key("esc", .escape, help: "Escape — interrupts most agents (⌘⎋)")
+                    key("^C", .interrupt, help: "Control-C")
+                    key("tab", .tab, help: "Tab")
+                    key("↑", .up, help: "Up arrow")
+                    key("↓", .down, help: "Down arrow")
+                    key("⏎", .enter, help: "Return")
+                }.fixedSize()
+                Menu {
+                    Button("Escape") { terminal.press(.escape) }
+                    Button("Control-C") { terminal.press(.interrupt) }
+                    Button("Tab") { terminal.press(.tab) }
+                    Button("Up") { terminal.press(.up) }
+                    Button("Down") { terminal.press(.down) }
+                    Button("Return") { terminal.press(.enter) }
+                } label: { Image(systemName: "keyboard") }
+                .disabled(!isLive).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Terminal keys")
+            }.layoutPriority(-1)
+            Spacer(minLength: 0)
             if hint {
                 Text(isLive ? "⇧⏎ new line · click a link to browse · ⌘-click opens your browser" : "locked · read-only · ⌘E to unlock")
                     .font(Theme.mono(9.5)).foregroundStyle(Theme.faint).lineLimit(1).truncationMode(.head)
                     .layoutPriority(-1)
-            }
-            if !isCompass { panelToggles(compact: compact) }
-        }
-    }
-
-    @ViewBuilder private func panelToggles(compact: Bool) -> some View {
-        HStack(spacing: 6) {
-            let links = workspace.visibleResources.count
-            barToggle(compact ? (links > 0 ? "≡ \(links)" : "≡") : (links > 0 ? "≡ RESOURCES \(links)" : "≡ RESOURCES"),
-                      active: showsResources && links > 0,
-                      help: links > 0 ? "Pull requests, issues and Claude artifacts this session linked to"
-                                      : "Pull requests, issues and Claude artifacts this session links to gather here") {
-                showsResources.toggle()
-            }
-            .disabled(links == 0)
-            let tabs = workspace.browser.tabs.count
-            let profile = model.browserProfiles.hasChoice ? " It uses the \(workspace.browser.profile.name) profile." : ""
-            barToggle(compact ? (tabs > 0 ? "◫ \(tabs)" : "◫") : (tabs > 0 ? "◫ BROWSER \(tabs)" : "◫ BROWSER"),
-                      active: workspace.browser.isVisible,
-                      help: "This session's browser (⌘B). Its tabs stay open while you work elsewhere.\(profile)") {
-                model.toggleBrowser()
             }
         }
     }
@@ -843,11 +880,12 @@ private struct ReconnectionLine: View {
 /// HSplitView would open it at its minimum), and the divider between them can be dragged.
 struct BrowserSplit<Terminal: View, Browser: View>: View {
     let showsBrowser: Bool
+    var preferredShare: CGFloat = 0.5
     @ViewBuilder let terminal: Terminal
     @ViewBuilder let browser: Browser
-    /// The browser's share of the width; every opening starts again from half.
-    @ViewState private var fraction: CGFloat = 0.5
-    private static var terminalMin: CGFloat { 380 }
+    /// Keep a manual divider position across all tabs in this session.
+    @ViewState private var fraction: CGFloat?
+    private static var terminalMin: CGFloat { 264 }
     private static var browserMin: CGFloat { 320 }
     private static var dividerWidth: CGFloat { 5 }
 
@@ -855,24 +893,27 @@ struct BrowserSplit<Terminal: View, Browser: View>: View {
         GeometryReader { proxy in
             let total = proxy.size.width
             HStack(spacing: 0) {
-                terminal.frame(maxWidth: .infinity, maxHeight: .infinity)
+                terminal.frame(width: showsBrowser ? max(0, total - browserWidth(in: total) - Self.dividerWidth) : total)
+                    .frame(maxHeight: .infinity).clipped()
                 if showsBrowser {
                     divider(total: total)
-                    browser.frame(width: browserWidth(in: total)).frame(maxHeight: .infinity)
+                    browser.frame(width: browserWidth(in: total)).frame(maxHeight: .infinity).clipped()
                 }
             }
         }
         .coordinateSpace(name: Self.space)
-        .onChange(of: showsBrowser) { _, shown in if shown { fraction = 0.5 } }
     }
 
     private static var space: String { "browserSplit" }
 
     private func browserWidth(in total: CGFloat, fraction: CGFloat? = nil) -> CGFloat {
         let available = total - Self.dividerWidth, upper = available - Self.terminalMin
-        // Too narrow for both minimums: share it evenly.
-        guard upper > Self.browserMin else { return max(available / 2, 0) }
-        return min(max(available * (fraction ?? self.fraction), Self.browserMin), upper)
+        // Keep the Files and Scenes toolbars usable beside the compact sidebar.
+        // Even at the minimum window width the terminal keeps at least 40%.
+        guard upper >= Self.browserMin else {
+            return max(0, min(available * min(preferredShare, 0.60), Self.browserMin))
+        }
+        return min(max(available * (fraction ?? self.fraction ?? preferredShare), Self.browserMin), upper)
     }
 
     /// A strip of its own rather than an overlay, so the terminal and the web view never take its clicks.

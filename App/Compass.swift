@@ -4,11 +4,6 @@ import Observation
 import WebKit
 import ShepherdrCore
 
-/// The two modes of the window: the queue of agent sessions, and Compass, the day's page.
-enum AppMode: String {
-    case agents, compass
-}
-
 /// Compass: an agent of its own on this Mac, in `~/.shepherdr/compass`, that keeps a page of the
 /// day. Shepherdr starts it, sends it a prompt on the schedule you choose, keeps a copy of the
 /// page after each run, and commits the folder to Git. The page's buttons ask Shepherdr for
@@ -818,8 +813,8 @@ final class CompassController {
     /// Sends the decorations to the page, which applies them in Shepherdr's own script world.
     /// - Parameter force: for a page that just loaded, which has nothing yet.
     func pushDecorations(force: Bool = false) {
-        guard let tab = pageTab, let bridge else { return }
-        bridge.apply(decorations(), to: tab.webView, force: force)
+        guard let view = pageTab?.webView, let bridge else { return }
+        bridge.apply(decorations(), to: view, force: force)
     }
 
     // MARK: Backup

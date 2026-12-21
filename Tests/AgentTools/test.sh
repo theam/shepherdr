@@ -4,7 +4,7 @@
 # as en_US.UTF-8.
 #   sh Tests/AgentTools/test.sh
 #   LC_ALL=en_US.UTF-8 TEST_SHELL=bash sh Tests/AgentTools/test.sh
-# Needs nothing but POSIX tools. python3, when present, also checks that letters are valid JSON.
+# Python 3, when present, also checks letters and exercises the optional storyboard commands.
 
 set -u
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
@@ -98,14 +98,186 @@ done_test() { passed=$((passed + 1)); }
 setup version
 run version
 expect_status 0
-expect_output "shepherdr 7 (protocol 1)"
+expect_output "shepherdr 12 (protocol 1)"
 run help
 expect_output "shepherdr spawn [options]"
+expect_output "shepherdr storyboard new [--title NAME]"
+expect_output "shepherdr storyboard import [--title NAME]"
 run skill
 expect_output "name: shepherdr"
+for skill in shepherdr-storyboard-new shepherdr-storyboard-import; do
+    run skill "$skill"
+    expect_status 0
+    expect_output "name: $skill"
+    expect_output "shepherdr.storyboard/1"
+    expect_output "storyboard.json"
+    expect_output "--presentation"
+done
+run skill ../not-a-skill
+expect_status 2
 run frobnicate
 expect_status 2
 done_test
+
+if command -v python3 >/dev/null 2>&1; then
+    setup storyboard
+    project="$home/work dir"
+    board="$project/storyboard.json"
+    run_outside storyboard new --w
+    expect_status 2
+    run_outside storyboard new --title '  Night Flight  ' --scene 'Opening' --scene='-Plano'
+    expect_status 0
+    expect_output '"schema": "shepherdr.storyboard/1"'
+    expect_output '"title": "Night Flight"'
+    expect_output '"number": "s02"'
+    expect_output '"title": "-Plano"'
+    if [ -e "$board" ] || [ -e "$project/storyboard" ]; then problem "dry run wrote a file or directory"; fi
+    run_outside storyboard new --title "$(printf '%0513d' 1)" --write
+    expect_status 2
+    [ ! -e "$board" ] || problem "saved an invalid production title"
+    run_outside storyboard import
+    expect_status 2
+    mkdir -p "$project/S02a/frames" "$project/.hidden" "$project/storyboard/inbox" "$project/storyboard/frames"
+    touch "$project/S02a/take10.mov" "$project/S02a/take2.mov" "$project/S02a/ref.png" \
+        "$project/S02a/frame_0001.jpg" "$project/S02a/frames/video.mov" "$project/S02a_0002.exr" \
+        "$project/S02a.py" "$project/.hidden/S07.mov" "$project/S100.png" "$project/S03.wav" \
+        "$project/S09:bad.mp4" "$project/Loose_v2.mp4" "$project/Loose_v3.mp4" \
+        "$project/storyboard/inbox/S04.mov" "$project/storyboard/frames/S05.png" "$home/S05.mov"
+    ln -s "$home/S05.mov" "$project/S06.mov"
+    ln -s "$home" "$project/symlink"
+    printf 'raise RuntimeError("loaded from project")\n' >"$project/json.py"
+    run_outside storyboard import --w
+    expect_status 2
+    run_outside storyboard import --title 'Luz y sombra'
+    expect_status 0
+    [ ! -e "$board" ] || problem "import preview created a file"
+    printf '%s\n' "$output" >"$home/draft"
+    run_outside storyboard import --title 'Luz y sombra' --write
+    expect_status 0
+    expect_output "Created storyboard.json"
+    python3 -I -S -B - "$home/draft" "$board" <<'PY' || problem "unexpected storyboard"
+import json, sys, uuid
+with open(sys.argv[1]) as draft, open(sys.argv[2]) as board:
+    preview, result = json.load(draft), json.load(board)
+assert uuid.UUID(preview.pop("id")) != uuid.UUID(result.pop("id")) and result == preview
+assert set(result) == {"schema", "settings", "scenes", "lyrics", "reviews"}
+assert result["schema"] == "shepherdr.storyboard/1" and result["lyrics"] == result["reviews"] == []
+assert result["settings"] == {"title":"Luz y sombra", "durationPolicy":"longest", "lyricPosition":"bottom"}
+assert [s["number"] for s in result["scenes"]] == ["s02a", "s03", "s100", "s101"]
+a, b, c, d = result["scenes"]
+assert [t["label"] for t in a["takes"]] == ["take2.mov", "take10.mov"]
+assert {t["label"] for t in a["assets"]} == {"ref.png", "S02a.py"}
+assert not b["takes"] and b["assets"][0]["path"] == "S03.wav"
+assert c["selectedID"] == c["takes"][0]["id"]
+assert len(d["takes"]) == 2 and all("selectedID" not in s for s in (a, b, d))
+PY
+    cp "$board" "$home/original"
+    run_outside storyboard new --write
+    expect_status 1
+    cmp -s "$home/original" "$board" || problem "replaced an existing board"
+    [ -f "$project/storyboard/inbox/S04.mov" ] || problem "removed pending proposal"
+    [ -f "$project/storyboard/frames/S05.png" ] || problem "removed review evidence"
+    [ ! -s "$log" ] || problem "storyboard contacted Herdr"
+    expect_no_letter
+    done_test
+
+    setup storyboard_references
+    project="$home/work dir"
+    mkdir "$project/referencias" "$project/References" "$project/inspiración" "$project/Inspiration" "$project/clips"
+    touch "$project/S01.mov" "$project/referencias/S01.mov" "$project/References/S01_ref.png" \
+        "$project/referencias/inspiración.png" "$project/inspiración/S01.png" "$project/Inspiration/style.png" \
+        "$project/S02a_v01.mov" "$project/S02a_v02.mov" "$project/S02a_referencia.jpg" \
+        "$project/clips/inspiración.mov"
+    printf 'version https://git-lfs.github.com/spec/v1\noid sha256:%064d\nsize 10000000\n' 0 >"$project/S03_regreso.mov"
+    cp "$project/S03_regreso.mov" "$home/pointer"
+    run_outside storyboard import --write
+    expect_status 0
+    python3 -I -S -B - "$project/storyboard.json" <<'PY' || problem "mishandled references or LFS"
+import json, sys
+with open(sys.argv[1]) as board:
+    scenes = json.load(board)["scenes"]
+assert [s["number"] for s in scenes] == ["s01", "s02a", "s03", "s04"]
+a, b, c, d = scenes
+assert len(a["takes"]) == 1 and a["takes"][0]["path"] == "S01.mov" and len(a["assets"]) == 3
+assert len(b["takes"]) == 2 and b["assets"][0]["path"] == "S02a_referencia.jpg" and "selectedID" not in b
+assert "selectedID" not in c and "Git LFS" in c["takes"][0]["warning"]
+assert c["takes"][0]["path"] == "S03_regreso.mov" and d["takes"][0]["path"].startswith("clips/")
+PY
+    cmp -s "$home/pointer" "$project/S03_regreso.mov" || problem "modified a Git LFS pointer"
+    done_test
+
+    setup storyboard_sources
+    project="$home/work dir"
+    touch "$project/S02.blend" "$project/S02.md" "$project/S100.py"
+    run_outside storyboard import --write
+    expect_status 0
+    python3 -I -S -B - "$project/storyboard.json" <<'PY' || problem "could not start before the first render"
+import json, sys
+with open(sys.argv[1]) as board:
+    project = json.load(board)
+assert project["settings"]["title"] == "work dir"
+scenes = project["scenes"]
+assert [s["number"] for s in scenes] == ["s02", "s100"]
+assert all(not s["takes"] and "selectedID" not in s for s in scenes)
+assert [a["path"] for s in scenes for a in s["assets"]] == ["S02.blend", "S02.md", "S100.py"]
+PY
+    done_test
+
+    setup storyboard_existing
+    project="$home/work dir"
+    run_outside storyboard new --scene 'Unfilmed' --write
+    expect_status 0
+    [ -f "$project/storyboard.json" ] || problem "missing root storyboard"
+    [ ! -e "$project/storyboard" ] || problem "created unused sidecars"
+    run_outside storyboard import
+    expect_status 1
+    expect_output "storyboard.json already exists"
+    run_outside storyboard import --write
+    expect_status 1
+    expect_output "storyboard.json already exists"
+    done_test
+
+    setup storyboard_safety
+    project="$home/work dir"
+    ln -s "$home/external" "$project/storyboard.json"
+    run_outside storyboard new --write
+    expect_status 1
+    expect_output "storyboard.json already exists"
+    [ ! -e "$home/external" ] || problem "followed a dangling storyboard symlink"
+    [ -L "$project/storyboard.json" ] || problem "replaced a symlink"
+    done_test
+
+    setup storyboard_titles
+    project="$home/work dir"
+    mkdir "$project/   "
+    touch "$project/   /-v1.mov"
+    output=$(cd "$project/   " && env HOME="$home" HERDR_BIN_PATH="$scratch/herdr" "$shell" "$cli" storyboard import)
+    status=$?
+    expect_status 0
+    expect_output '"title": "Untitled"'
+    expect_output '"title": "S01"'
+    done_test
+
+    setup storyboard_presentation
+    project="$home/work dir"
+    run_outside storyboard new --presentation --scene 'Opening' --scene 'Questions'
+    expect_status 0
+    expect_output '"playback": "presentation"'
+    [ ! -e "$project/storyboard.json" ] || problem "presentation preview wrote a file"
+    touch "$project/S01.png" "$project/S02.png"
+    run_outside storyboard import --title 'Talk' --presentation --write
+    expect_status 0
+    python3 -I -S -B - "$project" <<'PY' || problem "unexpected presentation"
+import json, os, sys
+root = sys.argv[1]
+assert sorted(os.listdir(root)) == ["S01.png", "S02.png", "storyboard.json"]
+with open(os.path.join(root, "storyboard.json")) as board:
+    project = json.load(board)
+assert project["settings"]["title"] == "Talk" and project["settings"]["playback"] == "presentation"
+assert [s.get("advance", "manual") for s in project["scenes"]] == ["manual", "manual"]
+PY
+    done_test
+fi
 
 setup machines
 run machines

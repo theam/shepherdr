@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Shepherdr storyboard v1",
+  "description": "Place storyboard.json in the session root. The native validator also checks identifiers, selections, byte limits, relative paths, timing and review anchors.",
+  "type": "object",
+  "required": ["schema", "id", "scenes"],
+  "properties": {
+    "schema": { "const": "shepherdr.storyboard/1" },
+    "id": { "$ref": "#/$defs/id" },
+    "settings": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "pattern": "\\S", "maxLength": 512, "default": "Untitled" },
+        "playback": { "enum": ["video", "presentation"], "default": "video" },
+        "durationPolicy": { "enum": ["longest", "picture"], "default": "longest" },
+        "lyricPosition": { "$ref": "#/$defs/position", "default": "bottom" }
+      }
+    },
+    "scenes": { "type": "array", "items": { "$ref": "#/$defs/scene" } },
+    "soundtrack": { "$ref": "#/$defs/take", "description": "Audio take starting at master zero." },
+    "lyrics": { "type": "array", "items": { "$ref": "#/$defs/line" }, "default": [] },
+    "reviews": { "type": "array", "items": { "$ref": "#/$defs/review" }, "default": [] }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "path": {
+      "type": "string",
+      "description": "Path inside this checkout. No empty, hidden, absolute or parent components, URLs, aliases or symlinks.",
+      "pattern": "^(?!\\.)(?!.*\\/\\.)(?!.*\\/\\/)(?!.*\\/$)(?!\\/)[^:\\\\\\u0000-\\u001f\\u007f-\\u009f]+$"
+    },
+    "time": {
+      "type": "object",
+      "required": ["value", "timescale"],
+      "properties": {
+        "value": { "type": "integer", "minimum": 0, "maximum": 9223372036854775807 },
+        "timescale": { "type": "integer", "minimum": 1, "maximum": 2147483647 }
+      },
+      "description": "Seconds = value / timescale. Maximum 24 hours."
+    },
+    "duration": { "$ref": "#/$defs/time", "properties": { "value": { "minimum": 1 } } },
+    "reference": {
+      "type": "object",
+      "required": ["id", "path", "label"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "path": { "$ref": "#/$defs/path" },
+        "label": { "type": "string" },
+        "sha256": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "take": {
+      "$ref": "#/$defs/reference",
+      "required": ["inPoint"],
+      "properties": {
+        "inPoint": { "$ref": "#/$defs/time" },
+        "warning": { "type": "string" }
+      }
+    },
+    "edit": {
+      "type": "object",
+      "required": ["id", "title", "duration"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "number": { "$ref": "#/$defs/id", "description": "Editable string, e.g. s02b or 08A." },
+        "title": { "type": "string", "minLength": 1 },
+        "duration": { "$ref": "#/$defs/duration" },
+        "effects": { "$ref": "#/$defs/effects" },
+        "clipAudio": { "enum": ["auto", "mute", "mix"], "default": "auto" },
+        "advance": { "enum": ["manual", "auto"], "description": "Only used in presentations. Defaults to manual." },
+        "card": { "type": "string", "maxLength": 2048, "description": "Audience text if no picture is selected. An empty string holds black." }
+      }
+    },
+    "scene": {
+      "$ref": "#/$defs/edit",
+      "required": ["notes", "takes"],
+      "properties": {
+        "notes": { "type": "string", "description": "Production intent or speaker notes. Excluded from the film." },
+        "group": { "type": "string" },
+        "takes": { "type": "array", "items": { "$ref": "#/$defs/take" } },
+        "selectedID": { "$ref": "#/$defs/id" },
+        "assets": { "type": "array", "items": { "$ref": "#/$defs/reference" } },
+        "ancestors": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
+        "splitBase": { "$ref": "#/$defs/id" },
+        "versions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/edit",
+            "required": ["created", "shotID", "number"],
+            "properties": {
+              "created": { "type": "string" },
+              "shotID": { "$ref": "#/$defs/id" },
+              "take": { "$ref": "#/$defs/take" }
+            }
+          }
+        }
+      }
+    },
+    "position": { "enum": ["bottom", "center", "top"] },
+    "effects": { "type": "array", "items": { "enum": ["monochrome", "fadeIn", "fadeOut"] }, "uniqueItems": true },
+    "line": {
+      "type": "object",
+      "required": ["id", "start", "duration", "text"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "start": { "$ref": "#/$defs/time" },
+        "duration": { "$ref": "#/$defs/duration" },
+        "text": { "type": "string", "pattern": "\\S", "maxLength": 2048 }
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["id", "created", "author", "text", "time", "replies"],
+      "anyOf": [
+        { "required": ["source"] },
+        { "required": ["shotID", "sceneNumber", "sceneTime", "cutID", "view"], "anyOf": [{ "required": ["cutTime"] }, { "required": ["versionID"] }] }
+      ],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "created": { "type": "string" },
+        "author": { "type": "string" },
+        "text": { "type": "string", "minLength": 1, "maxLength": 16384 },
+        "shotID": { "$ref": "#/$defs/id" },
+        "sceneNumber": { "$ref": "#/$defs/id" },
+        "sceneTime": { "$ref": "#/$defs/time" },
+        "view": { "enum": ["scene", "finalCut", "source"] },
+        "versionID": { "$ref": "#/$defs/id" },
+        "source": { "$ref": "#/$defs/take", "required": ["sha256"] },
+        "time": { "$ref": "#/$defs/time" },
+        "end": { "$ref": "#/$defs/time" },
+        "cutTime": { "$ref": "#/$defs/time" },
+        "cutID": { "$ref": "#/$defs/digest" },
+        "frameSHA256": { "$ref": "#/$defs/digest" },
+        "resolved": { "type": "string" },
+        "region": {
+          "type": "object",
+          "required": ["x", "y", "width", "height", "imageWidth", "imageHeight"],
+          "properties": {
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 },
+            "imageWidth": { "type": "integer", "minimum": 1 },
+            "imageHeight": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "overlay": {
+          "type": "object",
+          "required": ["effects"],
+          "properties": {
+            "card": { "type": "string", "maxLength": 2048 },
+            "effects": { "$ref": "#/$defs/effects" },
+            "lyric": { "$ref": "#/$defs/line" },
+            "position": { "$ref": "#/$defs/position" }
+          }
+        },
+        "replies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["projectID", "reviewID", "message"],
+            "properties": {
+              "projectID": { "$ref": "#/$defs/id" },
+              "reviewID": { "$ref": "#/$defs/id" },
+              "shotID": { "$ref": "#/$defs/id" },
+              "message": { "type": "string", "minLength": 1, "maxLength": 16384 },
+              "path": { "$ref": "#/$defs/path" },
+              "sha256": { "$ref": "#/$defs/digest" },
+              "time": { "$ref": "#/$defs/time" }
+            },
+            "dependentRequired": { "path": ["sha256"], "sha256": ["path"] }
+          }
+        }
+      }
+    }
+  }
+}

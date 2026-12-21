@@ -2,15 +2,23 @@ import AppKit
 import SwiftUI
 import WebKit
 import ShepherdrCore
+import ShepherdrMarkdown
 
 /// A session's own browser. Its tabs stay open, scrolled and signed in while you move between
 /// sessions. Links clicked in the terminal open here; ⌘-click opens the default browser instead,
 /// as Slack's links always do. Its pages use one browser profile's cookies and sign-ins.
 @MainActor @Observable
 final class SessionBrowser {
+    enum Kind { case standalone, session, files }
+    private let kind: Kind
     private(set) var tabs: [BrowserTab] = []
     var selectedID: BrowserTab.ID? { didSet { if selectedID != oldValue { changed() } } }
     var isVisible = false { didSet { if isVisible != oldValue { changed() } } }
+    var isFileShelf: Bool { kind == .files }
+    /// Only explicit opens choose a session panel. Background navigation, sign-ins
+    /// and page title changes must never steal the editor or the review surface.
+    @ObservationIgnored var route: ((URL?) -> Bool)?
+    @ObservationIgnored weak var links: SessionBrowser?
     /// The profile its pages use.
     private(set) var profile: BrowserProfile
     /// What its pages start from: the profile's data store and settings.
@@ -20,7 +28,8 @@ final class SessionBrowser {
     /// Called whenever the tabs, their pages, the selection or the visibility change, to save them.
     @ObservationIgnored var onChange: (() -> Void)?
 
-    init(profile: BrowserProfile = .standard) {
+    init(profile: BrowserProfile = .standard, kind: Kind = .standalone) {
+        self.kind = kind
         self.profile = profile
         configuration = BrowserStores.configuration(for: profile)
     }
@@ -40,6 +49,7 @@ final class SessionBrowser {
         configuration = BrowserStores.configuration(for: profile)
         guard !tabs.isEmpty else { return }
         tabs.forEach { $0.move(to: configuration) }
+        guard tabs.contains(where: { $0.webView != nil }) else { return }
         profileNotice = "Moved from the \(previous.name) profile to \(profile.name): pages load again with its sign-ins."
     }
 
@@ -52,9 +62,12 @@ final class SessionBrowser {
             BrowserTab.openOutside(url)
             return
         }
+        if route?(url) == true { return }
         isVisible = true
-        if let tab = tabs.first(where: { $0.url == url }) {
+        let file = WritingFile.location(url)
+        if let tab = tabs.first(where: { $0.url == url || (file != nil && $0.document?.url == file) }) {
             selectedID = tab.id
+            tab.anchor = url.fragment(percentEncoded: false)
         } else {
             add(BrowserTab(url: url, browser: self))
         }
@@ -64,6 +77,11 @@ final class SessionBrowser {
     /// first. The others load when you look at them.
     func open(all urls: [URL]) {
         guard let first = urls.first else { return }
+        if route != nil, urls.contains(where: Self.belongsInFiles) {
+            for url in urls.reversed() { open(url) }
+            return
+        }
+        if route?(first) == true { return }
         for url in urls where !tabs.contains(where: { $0.url == url }) {
             tabs.append(BrowserTab(url: url, browser: self, loadsNow: false))
         }
@@ -73,6 +91,7 @@ final class SessionBrowser {
     }
 
     func newTab() {
+        guard !isFileShelf, route?(nil) != true else { return }
         isVisible = true
         add(BrowserTab(url: nil, browser: self))
     }
@@ -95,24 +114,52 @@ final class SessionBrowser {
     func restore(_ urls: [URL], selected: Int?, visible: Bool) {
         guard tabs.isEmpty else { return }
         tabs = urls.map { BrowserTab(url: $0, browser: self, loadsNow: false) }
-        selectedID = selected.flatMap { tabs.indices.contains($0) ? tabs[$0].id : nil } ?? tabs.last?.id
-        isVisible = visible && !tabs.isEmpty
+        let selection = selected.flatMap { tabs.indices.contains($0) ? tabs[$0].id : nil }
+        selectedID = selection ?? tabs.last?.id
+        isVisible = visible && (!tabs.isEmpty || kind == .session)
     }
 
     func close(_ tab: BrowserTab) {
-        guard let index = tabs.firstIndex(where: { $0 === tab }) else { return }
+        guard tab.document?.confirmClose() != false,
+              let index = tabs.firstIndex(where: { $0 === tab }) else { return }
         tab.tearDown()
         tabs.remove(at: index)
         if selectedID == tab.id { selectedID = tabs.indices.contains(index) ? tabs[index].id : tabs.last?.id }
-        if tabs.isEmpty { isVisible = false }
+        if tabs.isEmpty && kind == .standalone { isVisible = false }
         changed()
     }
 
-    func closeAll() {
+    /// An agent can disappear while a document is being edited. Transfer the
+    /// actual unsaved tabs to Overview, without moving any web page or cookies.
+    func closeAll(keepingDraftsIn destination: SessionBrowser) {
+        for tab in tabs where tab.document?.isDirty == true {
+            tab.rehome(in: destination)
+            destination.add(tab)
+            destination.isVisible = true
+        }
+        tabs.removeAll { $0.document?.isDirty == true }
         tabs.forEach { $0.tearDown() }
         tabs = []
         isVisible = false
         changed()
+    }
+
+    static func belongsInFiles(_ url: URL) -> Bool {
+        url.isFileURL && ["", "localhost"].contains(url.host()?.lowercased() ?? "") &&
+            !url.path.contains("\0") && !url.path(percentEncoded: true).lowercased().contains("%2f") &&
+            LocalPage(url) != .html && (WritingFile.Format(url.path) != nil || MediaKind.detect(url.path) != nil)
+    }
+
+    func follow(_ url: URL, external: Bool) {
+        if url.isFileURL, LocalPage(url) == nil && !(links != nil && Self.belongsInFiles(url)) {
+            // A Markdown link can point at an app bundle or shell command.
+            // Let the reader inspect an unknown file before deciding to run it.
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } else if external || url.scheme?.lowercased() == "mailto" {
+            BrowserTab.openOutside(url)
+        } else {
+            (links ?? self).open(url)
+        }
     }
 
     fileprivate func changed() { onChange?() }
@@ -120,13 +167,13 @@ final class SessionBrowser {
 
 /// Local files the browser shows itself; any other file opens in its default app.
 enum LocalPage {
-    case markdown, html
+    case document, html
 
     init?(_ url: URL) {
         guard url.isFileURL else { return nil }
         let pathExtension = url.pathExtension.lowercased()
-        if MarkdownRenderer.extensions.contains(pathExtension) { self = .markdown }
-        else if ["html", "htm", "xhtml"].contains(pathExtension) { self = .html }
+        if ["html", "htm", "xhtml"].contains(pathExtension) { self = .html }
+        else if let format = WritingFile.Format(url.path), format != .code { self = .document }
         else { return nil }
     }
 }
@@ -137,9 +184,27 @@ enum LocalPage {
 final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
     let id = UUID()
     /// Replaced by a fresh one when the tab lets go of its page.
-    private(set) var webView: WKWebView
+    private(set) var webView: WKWebView?
+    let document: MarkdownDocument?
+    let localFile: URL?
+    var anchor: String?
+    @ObservationIgnored private var canvas: MarkdownCanvas?
+    @ObservationIgnored private var codeCanvas: CodeCanvas?
+    func sourceEditor(for document: MarkdownDocument) -> CodeCanvas {
+        if let codeCanvas { return codeCanvas }
+        let editor = CodeCanvas(document: document)
+        codeCanvas = editor
+        return editor
+    }
+    func editor(for document: MarkdownDocument) -> MarkdownCanvas {
+        if let canvas { return canvas }
+        let editor = MarkdownCanvas(document: document)
+        canvas = editor
+        return editor
+    }
     private(set) var title = ""
     private(set) var url: URL?
+    var resourceKey: String? { url.map { SessionResource(url: $0)?.key ?? $0.absoluteString } }
     private(set) var isLoading = false
     /// A restored or unloaded page waiting to be shown before it loads.
     @ObservationIgnored private var pending: URL?
@@ -165,9 +230,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     @ObservationIgnored var opensLink: ((URL) -> Void)?
 
     /// A tab in its browser's profile, with scripts of its own if given.
-    convenience init(url: URL?, browser: SessionBrowser, userContent: WKUserContentController? = nil, loadsNow: Bool = true) {
+    convenience init(url: URL?, browser: SessionBrowser, userContent: WKUserContentController? = nil,
+                     loadsNow: Bool = true, preview: Bool = false) {
         self.init(url: url, browser: browser, configuration: Self.configuration(from: browser.configuration, userContent: userContent),
-                  userContent: userContent, isStandard: true, loadsNow: loadsNow)
+                  userContent: userContent, isStandard: true, loadsNow: loadsNow, preview: preview)
     }
 
     /// A page's new window, in the web view WebKit configured for it, with its opener's profile.
@@ -176,16 +242,35 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     private init(url: URL?, browser: SessionBrowser, configuration: WKWebViewConfiguration, userContent: WKUserContentController?,
-                 isStandard: Bool, loadsNow: Bool) {
-        webView = WKWebView(frame: .zero, configuration: configuration)
+                 isStandard: Bool, loadsNow: Bool, preview: Bool = false) {
         self.configuration = configuration
         self.userContent = userContent
         self.isStandard = isStandard
         self.browser = browser
         self.url = url
+        localFile = browser.isFileShelf ? url : nil
+        if let url, LocalPage(url) == .document || ((browser.isFileShelf || preview) && WritingFile.location(url) != nil) {
+            document = MarkdownDocument(url: url, preview: preview)
+            anchor = url.fragment(percentEncoded: false)
+        } else {
+            document = nil
+        }
         super.init()
-        attach(webView)
+        if document != nil || browser.isFileShelf { return }
+        makeWebView()
         if let url { if loadsNow { load(url) } else { pending = url } }
+    }
+
+    private func makeWebView() {
+        let view = WKWebView(frame: .zero, configuration: configuration)
+        webView = view
+        attach(view)
+    }
+
+    fileprivate func rehome(in destination: SessionBrowser) {
+        guard document != nil else { return }
+        browser = destination
+        configuration = destination.configuration
     }
 
     /// A profile's configuration, with the tab's own scripts if it has any.
@@ -218,11 +303,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     /// Whether the tab may let go of its page while out of sight. Compass's page and pages
     /// opened as another page's window keep theirs, and so does a page still loading.
-    var canUnload: Bool { !isPinned && opensLink == nil && isStandard && !isLoading }
+    var canUnload: Bool { !isPinned && opensLink == nil && isStandard && !isLoading && document?.isDirty != true }
 
     /// The tab is on screen, or has just left it.
     func shown(_ isShown: Bool) {
         self.isShown = isShown
+        if document != nil && isShown { holdsPage = true }
         lastShown = Date()
     }
 
@@ -231,10 +317,16 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// typed in it are lost.
     func unload() {
         guard holdsPage, !isShown, canUnload else { return }
+        if let document {
+            canvas = nil
+            codeCanvas = nil
+            document.releaseIfClean()
+            holdsPage = false
+            return
+        }
         let address = url
         tearDown()
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        attach(webView)
+        makeWebView()
         holdsPage = false
         canGoBack = false
         canGoForward = false
@@ -246,12 +338,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// scroll position, history and anything typed are lost; a page's new window also loses the
     /// page that opened it.
     func move(to profileConfiguration: WKWebViewConfiguration) {
+        configuration = Self.configuration(from: profileConfiguration, userContent: userContent)
+        guard document == nil, localFile == nil else { return }
         let address = url
         tearDown()
-        configuration = Self.configuration(from: profileConfiguration, userContent: userContent)
         isStandard = true
-        webView = WKWebView(frame: .zero, configuration: configuration)
-        attach(webView)
+        makeWebView()
         holdsPage = false
         isLoading = false
         canGoBack = false
@@ -273,37 +365,35 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         load(pending)
     }
 
-    /// Web pages load as usual. Markdown files are rendered, and other files may read their folder.
+    private func opensInEditor(_ url: URL) -> Bool {
+        LocalPage(url) == .document || (browser?.route != nil && SessionBrowser.belongsInFiles(url))
+    }
+
+    /// Opening a file keeps the originating page and its history intact.
     func load(_ url: URL) {
+        guard let webView, !opensInEditor(url) else {
+            browser?.open(url)
+            return
+        }
         self.url = url
         pending = nil
         holdsPage = true
-        switch LocalPage(url) {
-        case .markdown:
-            let text = (try? String(contentsOf: url, encoding: .utf8)) ?? "*Could not read \(url.lastPathComponent).*"
-            // The base URL lets relative images and links resolve, and WebKit read that folder.
-            webView.loadHTMLString(MarkdownRenderer.page(markdown: text, file: url), baseURL: url)
-        case .html:
+        if url.isFileURL {
             webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        // WebKit reads other files, such as pictures, PDFs and text, only through loadFileURL.
-        case nil where url.isFileURL:
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        case nil:
+        } else {
             webView.load(URLRequest(url: url))
         }
     }
 
-    /// Markdown is rendered again from the file, so edits show up.
-    func reload() {
-        if let url, LocalPage(url) == .markdown { load(url) } else { webView.reload() }
-    }
+    func reload() { webView?.reload() }
 
     func tearDown() {
         observations = []
-        webView.stopLoading()
-        webView.navigationDelegate = nil
-        webView.uiDelegate = nil
-        webView.removeFromSuperview()
+        webView?.stopLoading()
+        webView?.navigationDelegate = nil
+        webView?.uiDelegate = nil
+        webView?.removeFromSuperview()
+        canvas = nil
     }
 
     /// Where links that leave Shepherdr go: macOS, which opens web links in your default browser.
@@ -330,6 +420,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             return nil
         }
         guard let browser else { return nil }
+        if let url = navigationAction.request.url, opensInEditor(url) {
+            if navigationAction.navigationType == .linkActivated { browser.open(url) }
+            return nil
+        }
         let tab = BrowserTab(window: configuration, browser: browser)
         browser.add(tab)
         return tab.webView
@@ -339,8 +433,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         browser?.close(self)
     }
 
-    // Mail, app and other non-web links go to the system. Rendered Markdown runs no scripts, and a
-    // link from it to another local file opens that file the way a terminal click would.
+    // Mail, app and other non-web links go to the system. Only a deliberate
+    // link click can open another file in the local editor.
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         guard let url = navigationAction.request.url, let scheme = url.scheme?.lowercased() else { return (.allow, preferences) }
@@ -353,6 +447,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             opensLink(url)
             return (.cancel, preferences)
         }
+        if opensInEditor(url) {
+            if navigationAction.navigationType == .linkActivated, navigationAction.targetFrame?.isMainFrame != false {
+                browser?.open(url)
+            }
+            return (.cancel, preferences)
+        }
         if url.isFileURL, navigationAction.navigationType == .linkActivated, navigationAction.targetFrame?.isMainFrame != false {
             let file = url.removingFragment
             if LocalPage(file) != nil, file != self.url?.removingFragment { load(file) }
@@ -360,7 +460,6 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             else { return (.allow, preferences) } // An anchor in the same page.
             return (.cancel, preferences)
         }
-        if url.isFileURL, LocalPage(url) == .markdown { preferences.allowsContentJavaScript = false }
         guard ["http", "https", "about", "blob", "data", "file"].contains(scheme) else {
             NSWorkspace.shared.open(url)
             return (.cancel, preferences)
@@ -475,70 +574,218 @@ struct BrowserPanel: View {
     let browser: SessionBrowser
     /// What the profile chip offers; without it, as with a single profile, the chip doesn't show.
     var profileMenu: BrowserProfileMenu? = nil
+    var fileTree: Binding<Bool>? = nil
+    var resources: ResourcesPanel? = nil
     @ViewState<String> private var address = ""
+    @ViewState private var compactToolbar = false
     @FocusState private var addressFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            tabStrip
-            toolbar
+            if let fileTree {
+                HStack(spacing: 0) {
+                    MediaIcon("sidebar.left", fileTree.wrappedValue ? "Hide file tree" : "Show file tree",
+                              tint: fileTree.wrappedValue ? Theme.cyan : Theme.dim) {
+                        fileTree.wrappedValue.toggle()
+                    }.padding(.horizontal, 2)
+                    tabStrip
+                }.background(Theme.panel)
+            } else if let resources {
+                GeometryReader { area in
+                    HStack(spacing: 0) {
+                        resourcesButton(resources.workspace, compact: area.size.width < 360 && !browser.tabs.isEmpty)
+                        tabStrip
+                        newTabButton
+                    }
+                }.frame(height: 30).background(Theme.panel)
+            } else if !browser.isFileShelf || !browser.tabs.isEmpty { tabStrip }
+            if !browser.isFileShelf && browser.selected?.document == nil { toolbar }
             Rectangle().fill(Theme.line).frame(height: 1)
-            if let notice = browser.profileNotice { profileNotice(notice) }
-            if let tab = browser.selected {
-                WebViewHost(webView: tab.webView)
+            if browser.selected?.document == nil, let notice = browser.profileNotice { profileNotice(notice) }
+            if let resources {
+                sessionContent(resources)
+            } else {
+                page
+            }
+        }
+        .background(Theme.background)
+        .onChange(of: browser.selectedID) {
+            address = browser.selected?.url?.absoluteString ?? ""
+        }
+        .onChange(of: browser.selected?.url, initial: true) {
+            if !addressFocused { address = browser.selected?.url?.absoluteString ?? "" }
+        }
+    }
+
+    /// One web view stays mounted while the list opens, closes or moves above a narrow page.
+    private func sessionContent(_ resources: ResourcesPanel) -> some View {
+        GeometryReader { area in
+            let sideBySide = area.size.width >= 460
+            let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            let hasPage = browser.selected != nil
+            let expanded = resources.workspace.showsResources
+            layout {
+                if expanded {
+                    resources
+                        .frame(width: hasPage && sideBySide ? min(260, max(172, area.size.width * 0.30)) : nil,
+                               height: hasPage && !sideBySide ? min(210, area.size.height * 0.35) : nil)
+                        .background(Theme.panel)
+                        .clipped()
+                    if hasPage {
+                        Rectangle().fill(Theme.line)
+                            .frame(width: sideBySide ? 1 : nil, height: sideBySide ? nil : 1)
+                    }
+                }
+                if hasPage || !expanded {
+                    page.frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
+                }
+            }
+            .frame(width: area.size.width, height: area.size.height)
+        }
+    }
+
+    @ViewBuilder private var page: some View {
+        if let tab = browser.selected {
+            if let document = tab.document {
+                MarkdownPane(tab: tab, document: document, close: { browser.close(tab) },
+                             hide: { browser.isVisible = false }, follow: browser.follow)
+                    .id(tab.id)
+            } else if let file = tab.localFile {
+                FilePreview(file: file).id(tab.id)
+            } else if let view = tab.webView {
+                WebViewHost(webView: view)
                     .onAppear {
                         tab.shown(true)
                         tab.activate()
                     }
                     .onDisappear { tab.shown(false) }
                     .id(tab.id)
-            } else {
-                Text("no pages open").font(Theme.mono(11)).foregroundStyle(Theme.faint)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        } else if browser.isFileShelf {
+            VStack(spacing: 10) {
+                Image(systemName: "doc.text.magnifyingglass").font(.system(size: 28))
+                Text("Select a file to open it here.").font(.system(size: 13))
+                Text("Markdown · Code · Images · Video · Audio").font(.system(size: 11))
+            }
+            .foregroundStyle(Theme.dim).multilineTextAlignment(.center).padding(10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            Text("no pages open").font(Theme.mono(11)).foregroundStyle(Theme.faint)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.background)
-        .onChange(of: browser.selected?.url, initial: true) {
-            if !addressFocused { address = browser.selected?.url?.absoluteString ?? "" }
+    }
+
+    private func resourcesButton(_ workspace: SessionWorkspace, compact: Bool) -> some View {
+        let expanded = workspace.showsResources
+        let count = workspace.visibleResources.count
+        let action = expanded ? "Hide resources" : "Show resources"
+        return Button {
+            addressFocused = false
+            workspace.toggleResources()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "sidebar.left").font(.system(size: 12, weight: .medium))
+                if !compact { Text("Resources").font(Theme.mono(10.5, .medium)) }
+                if count > 0 {
+                    Text(count > 99 ? "99+" : String(count)).font(Theme.mono(10, .semibold))
+                        .padding(.horizontal, 4).frame(minWidth: 15, minHeight: 15)
+                        .background(Theme.line, in: Capsule())
+                }
+            }
+            .padding(.horizontal, 8).frame(height: 24).fixedSize()
+            .foregroundStyle(expanded ? Theme.phosphor : Theme.dim)
+            .background(expanded ? Theme.phosphor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .padding(.horizontal, 4).frame(height: 30)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(action)
+        .accessibilityValue(String(count))
+        .help(action)
+    }
+
+    private func bookmarkButton(_ workspace: SessionWorkspace) -> some View {
+        let resource = workspace.resourceForAddress(address)
+        let saved = resource.map { candidate in
+            workspace.visibleResources.contains { $0.key == candidate.key }
+        } ?? false
+        let label = saved ? "Already in session resources" : "Add to session resources"
+        return Button {
+            if let resource { workspace.addResource(resource) }
+        } label: {
+            Image(systemName: saved ? "bookmark.fill" : "bookmark")
+                .font(.system(size: 13, weight: .medium))
+                .frame(width: 22, height: 22).contentShape(Rectangle())
+                .foregroundStyle(saved ? Theme.phosphor : resource == nil ? Theme.faint : Theme.text)
+        }
+        .buttonStyle(.plain)
+        .disabled(saved || resource == nil)
+        .accessibilityLabel(label)
+        .help(resource == nil ? "Enter an HTTP or HTTPS address to add a resource" : label)
+    }
+
+    private var newTabButton: some View {
+        Button {
+            browser.newTab()
+            address = ""
+            addressFocused = true
+        } label: {
+            Text("+").font(Theme.mono(13, .bold)).frame(width: 30, height: 30).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.phosphor)
+        .accessibilityLabel("New tab")
+        .help("New tab")
     }
 
     private var tabStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 0) {
-                ForEach(browser.tabs) { tab in tabChip(tab) }
-                Button {
-                    browser.newTab()
-                    address = ""
-                    addressFocused = true
-                } label: {
-                    Text("+").font(Theme.mono(13, .bold)).frame(width: 30, height: 30).contentShape(Rectangle())
+        GeometryReader { area in
+            ScrollViewReader { reader in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(browser.tabs) { tab in tabChip(tab, available: area.size.width).id(tab.id) }
+                        if resources == nil && !browser.isFileShelf { newTabButton }
+                    }
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(Theme.phosphor)
-                .help("New tab")
+                .onChange(of: browser.selectedID, initial: true) {
+                    if let id = browser.selectedID { reader.scrollTo(id) }
+                }
+                // Keep the selected tab visible after a resize or a change to the pinned controls.
+                .onChange(of: area.size.width) {
+                    if let id = browser.selectedID { reader.scrollTo(id) }
+                }
             }
         }
+        .frame(height: 30)
         .background(Theme.panel)
     }
 
-    private func tabChip(_ tab: BrowserTab) -> some View {
+    private func tabChip(_ tab: BrowserTab, available: CGFloat) -> some View {
         let selected = tab.id == browser.selected?.id
         return HStack(spacing: 6) {
             if tab.isLoading { Text("◌").foregroundStyle(Theme.phosphor) }
             if tab.isPinned { Text("◈").foregroundStyle(Theme.phosphor) }
+            if let document = tab.document {
+                Image(systemName: document.isDirty ? "circle.fill" : document.isCode ? "chevron.left.forwardslash.chevron.right" : "doc.text")
+                    .font(.system(size: document.isDirty ? 7 : 10))
+                    .foregroundStyle(document.isDirty ? Theme.amber : Theme.dim)
+                    .accessibilityLabel(document.isDirty ? "Unsaved document" : "Document")
+            }
             Text(tab.displayTitle).lineLimit(1).truncationMode(.tail)
             if !tab.isPinned {
-                Button { browser.close(tab) } label: { Text("×").font(Theme.mono(12)) }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Theme.dim)
-                    .help("Close tab")
+                Button { browser.close(tab) } label: {
+                    Text("×").font(Theme.mono(12)).frame(width: 18, height: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.dim)
+                .accessibilityLabel("Close tab")
+                .help("Close tab")
             }
         }
         .font(Theme.mono(10.5))
         .foregroundStyle(selected ? Theme.text : Theme.dim)
-        .frame(maxWidth: 180, alignment: .leading)
         .padding(.horizontal, 10).frame(height: 30)
+        .frame(maxWidth: min(200, available), alignment: .leading)
         .background(selected ? Theme.background : .clear)
         .overlay(alignment: .top) { Rectangle().fill(Theme.phosphor).frame(height: 2).opacity(selected ? 1 : 0) }
         .overlay(alignment: .trailing) { Rectangle().fill(Theme.line).frame(width: 1) }
@@ -549,16 +796,18 @@ struct BrowserPanel: View {
 
     private var toolbar: some View {
         let tab = browser.selected
-        return HStack(spacing: 6) {
-            navButton("‹", help: "Back", enabled: tab?.canGoBack == true) { tab?.webView.goBack() }
-            navButton("›", help: "Forward", enabled: tab?.canGoForward == true) { tab?.webView.goForward() }
-            if tab?.isLoading == true {
-                navButton("×", help: "Stop", enabled: true) { tab?.webView.stopLoading() }
-            } else {
-                navButton("↻", help: "Reload", enabled: tab != nil) { tab?.reload() }
+        return HStack(spacing: compactToolbar ? 2 : 6) {
+            if let tab {
+                navButton("‹", help: "Back", enabled: tab.canGoBack) { tab.webView?.goBack() }
+                navButton("›", help: "Forward", enabled: tab.canGoForward) { tab.webView?.goForward() }
+                if tab.isLoading {
+                    navButton("×", help: "Stop", enabled: true) { tab.webView?.stopLoading() }
+                } else {
+                    navButton("↻", help: "Reload", enabled: true) { tab.reload() }
+                }
             }
-            if let profileMenu { BrowserProfileChip(profile: browser.profile, menu: profileMenu) }
-            TextField("address", text: $address)
+            if let profileMenu { BrowserProfileChip(profile: browser.profile, menu: profileMenu, compact: compactToolbar) }
+            TextField(tab == nil ? "Open a page by address" : "address", text: $address)
                 .textFieldStyle(.plain).font(Theme.mono(11)).foregroundStyle(Theme.text)
                 .focused($addressFocused)
                 .onSubmit(go)
@@ -566,13 +815,19 @@ struct BrowserPanel: View {
                 .background(Theme.background, in: RoundedRectangle(cornerRadius: 4))
                 .overlay(RoundedRectangle(cornerRadius: 4)
                     .strokeBorder(addressFocused ? Theme.phosphor.opacity(0.6) : Theme.line, lineWidth: 1))
-            navButton("⧉", help: "Open in your default browser", enabled: tab?.url != nil) {
-                if let url = tab?.url { NSWorkspace.shared.open(url) }
+            if let resources { bookmarkButton(resources.workspace) }
+            if let tab {
+                navButton("⧉", help: "Open in your default browser", enabled: tab.url != nil) {
+                    if let url = tab.url { NSWorkspace.shared.open(url) }
+                }
             }
-            navButton("⇥", help: "Hide the browser (⌘B). Its tabs stay open.", enabled: true) { browser.isVisible = false }
+            if resources == nil {
+                navButton("⇥", help: "Hide the browser (⌘B). Its tabs stay open.", enabled: true) { browser.isVisible = false }
+            }
         }
-        .padding(.horizontal, 8).padding(.vertical, 6)
+        .padding(.horizontal, compactToolbar ? 4 : 8).padding(.vertical, 6)
         .background(Theme.panel)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 360 } action: { compactToolbar = $0 }
     }
 
     /// Says that the tabs moved to another profile, so a page that loads signed in to another

@@ -2,7 +2,7 @@
 
 The [Release workflow](../.github/workflows/release.yml) builds on a GitHub-hosted Apple Silicon Mac. It runs the tests, builds an optimized arm64 app for macOS 14+, embeds the tag's version and the workflow run number, signs it with The Agile Monkeys' Developer ID, has Apple notarize the app and the DMG, verifies the app after ZIP extraction, verifies the DMG, and produces SHA-256 checksums.
 
-The `.dmg` includes an Applications shortcut and installation instructions. The `.zip` contains the same `.app`. Both include the SwiftTerm renderer and its MIT notices. Neither package bundles Herdr or needs Xcode on the user's machine. Committed SwiftPM lockfiles pin the dependency revisions.
+The `.dmg` includes an Applications shortcut and installation instructions. The `.zip` contains the same `.app`. Both include the SwiftTerm renderer and its MIT notices. The packaging script also checks that the ZIP preserves the native editor’s Apache 2.0 license in `Contents/Resources/MarkdownEngine-LICENSE`. It verifies that the MarkdownEngineCodeBlocks bundle includes the local highlight.js tokenizer and its BSD 3-Clause notice. After extraction it compares the bilingual visual guide, offline presentation player, agent kit version, CLI, all three skills and the storyboard helper byte for byte with their sources. Neither package bundles Herdr or needs Xcode on the user's machine. Committed SwiftPM lockfiles pin the dependency revisions.
 
 ## Publish a version
 

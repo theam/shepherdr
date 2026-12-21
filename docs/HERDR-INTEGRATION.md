@@ -132,7 +132,7 @@ How Shepherdr uses this:
   - Starting with the machine. On Linux this writes `~/.config/systemd/user/herdr-<session>.service`, then runs `systemctl --user daemon-reload` and `systemctl --user enable` (not `--now`), then `loginctl enable-linger` if the user's services don't start at boot yet. On a Mac it writes `~/Library/LaunchAgents/com.theagilemonkeys.shepherdr.herdr-<session>.plist` with `RunAtLoad`, without loading it.
   - The service runs `herdr server` by its full path, with `HERDR_SESSION` for a named session, and a `PATH` with the folders of `herdr`, `claude`, `codex`, `node` and `python3`.
 
-## Starting this Mac's server (unreleased)
+## Starting this Mac's server
 
 When this Mac's Herdr server isn't running, the queue, the overview and a local session's page offer **START HERDR**. It starts the server of the local default session, the one Shepherdr reads, and only on this Mac: remote machines' servers are Herdr's to start, through `herdr machine add` or their own services.
 
@@ -152,6 +152,18 @@ Checked on 2026-10-15 with Herdr 0.9.3 in a server of its own, in a scratch home
 - **Runs.** `agent prompt <pane> <text>` once the agent is `idle` or `done`, as handoffs are delivered. `agent_blocked`, `agent_not_ready` and `agent_busy` are tried again later.
 - **A new day.** `pane close` on every pane in Compass's workspace and folder, then a new workspace. Closing a workspace's only pane closes the workspace.
 - **Awake and online.** Shepherdr runs `agent start` and `agent prompt` for Compass only while this Mac is fully awake and online (see [AGENT-TOOLS](AGENT-TOOLS.md#runs)): Herdr types the agent's plain command, such as `claude`, into the pane's shell, so the moment is the only difference from starting it by hand. An agent started across a sleep or a lost network is replaced before its first prompt as on a new day: `pane close`, then a new workspace and `agent start`.
+
+## Slopcore Mode (unreleased)
+
+Switching a local session into Slopcore Mode reuses its queue identity, terminal and conversation. The queue clapperboard and the Scenes and Preview buttons require a live local agent and a valid `storyboard.json` directly in the session folder. The same check applies to videos and presentations. For an explicit folder open, Shepherdr checks a fresh local snapshot, prefers an existing selected agent in the exact directory and asks the user to choose if several others match. If there are none it uses the standard `workspace create --cwd … --label … --no-focus` and `agent start … --kind … --pane … --timeout 60000` path. Pending launches are recognized by terminal ID. Unavailable snapshots, inspecting a file, inspecting without an agent and automatic storyboard detection never start a session. No new Herdr command or version is required.
+
+The director can explicitly request creation or import of a storyboard, send a review batch or request a generation proposal through `agent prompt <pane> <text>`. `MediaRecipient` verifies machine, terminal, pane, workspace, name, agent kind, conversation when available and exact directory against a fresh snapshot. Only `idle` and `done` accept prompts. A working or blocked session can hold saved feedback in memory until a later refresh finds it ready. Adding a note to Batch does not call Herdr. Each explicit dispatch uses one prompt, checks all saved records, sources and frames, then revalidates the recipient. Review packets escape non-ASCII JSON characters to preserve exact text, file names and identifiers through macOS process arguments. Above 64 KiB the prompt carries the ordered review IDs to read locally. A batch that cannot fit even by ID stays unsent. Binding that storyboard to a different agent stops pending delivery. Simply returning to the terminal leaves the recipient in place. An attempted prompt with uncertain delivery is never retried automatically. Herdr acceptance does not prove a read. A pane can change between refresh and delivery.
+
+**Generation Tools** checks local configuration files only when opened. It does not start MCP servers, connect to providers or assume that a terminal exposes live MCP capabilities. A proposal request carries `shepherdr.generation-brief/1` data to the active agent, never the contents of the configuration. The agent checks its own tools. Busy sessions require a later explicit request. This path does not execute or approve provider calls.
+
+Browser, Files, Scenes and Preview share the session’s right column. Browser has a collapsible Resources list. Saving a bookmark updates the session locally without sending a command to Herdr. The terminal holder stays mounted on the left. Feedback goes through the prompt command and leaves the terminal input and prompt draft intact. Replies use [project files](MEDIA.md#return-a-fix). No new machine tokens, uploads or relay messages are involved.
+
+[Checked against Herdr 0.9.5](VERIFICATION.md#slopcore-mode-unreleased) in a disposable local server with input recorders standing in for both agents.
 
 ## Shepherdr Remote (unreleased)
 

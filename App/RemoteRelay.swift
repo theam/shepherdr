@@ -565,7 +565,7 @@ extension AppModel {
         }
     }
 
-    /// The session's resources as its Resources column lists them, ten of each kind at most, and
+    /// The session's resources as its browser sidebar lists them, ten of each kind at most, and
     /// its repository.
     func remoteResources(for id: Agent.ID) -> [RemoteResource] {
         let all = resources(for: id)

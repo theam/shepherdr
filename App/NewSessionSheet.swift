@@ -77,7 +77,7 @@ struct NewSessionSheet: View {
     static let agentKey = "newSessionAgent"
 
     /// The agent chosen for the last session, if it was one.
-    private static var lastAgentKind: String? {
+    static var lastAgentKind: String? {
         UserDefaults.standard.string(forKey: agentKey).flatMap { NewSessionRequest.agentKinds.contains($0) ? $0 : nil }
     }
 
