@@ -9,7 +9,13 @@ public final class SessionStateStore {
     public struct State: Codable, Equatable, Sendable {
         public var tabs: [URL] = []
         public var selectedTab: Int?
+        /// The browser's resource list is independent of the selected web page.
+        public var showsResources: Bool?
         public var showsBrowser = false
+        /// Local editor tabs are independent of web history. Optional for pre-split sessions.
+        public var files: [URL]?
+        public var selectedFile: Int?
+        public var showsFiles: Bool?
         public var showsEditor = false
         public var resources: [SessionResource] = []
         /// The browser profile chosen for this session instead of its machine's. Absent from
@@ -18,7 +24,10 @@ public final class SessionStateStore {
 
         public init() {}
 
-        var isEmpty: Bool { tabs.isEmpty && !showsBrowser && !showsEditor && resources.isEmpty && browserProfile == nil }
+        var isEmpty: Bool {
+            tabs.isEmpty && files?.isEmpty != false && showsFiles != true && !showsBrowser &&
+                !showsEditor && resources.isEmpty && showsResources != false && browserProfile == nil
+        }
     }
 
     private struct Record: Codable {

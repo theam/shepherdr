@@ -45,7 +45,7 @@ struct ToolsOfferBanner: View {
         case .install:
             Button("INSTALL") { courier.install(machineID) }
                 .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, prominent: true))
-                .help("Copy the shepherdr command and its skill for Claude Code and Codex to \(place), over SSH. Only ~/.shepherdr and the agents' skill folders change.")
+                .help("Copy the shepherdr command and its skills for Claude Code and Codex to \(place), over SSH. Only ~/.shepherdr and the agents' skill folders change.")
             Button("NOT NOW") { courier.tools.postpone(machineID) }
                 .buttonStyle(ConsoleButtonStyle(tint: Theme.amber))
                 .help("Ask again next time Shepherdr starts")

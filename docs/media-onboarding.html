@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Slopcore Mode · De la sesión al montaje en Shepherdr</title>
+<style>
+:root {
+  --bg:#101311; --ink:#f3f5ef; --muted:#b0bcb5; --line:#334039; --soft:#19201b; --green:#66f3a5;
+  --blue:#83daed; --amber:#ffc076; --mono:ui-monospace,"SFMono-Regular",Menlo,monospace;
+  color-scheme:dark; font:16px/1.53 -apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif;
+  background:var(--bg); color:var(--ink); -webkit-font-smoothing:antialiased;
+}
+* { box-sizing:border-box }
+body,h1,h2,h3,p,figure,dl,dd { margin:0 }
+body { overflow-wrap:anywhere }
+main,.top,footer { width:min(940px,100%); margin:auto; padding-inline:clamp(16px,5.6vw,48px) }
+.top { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-block:19px; flex-wrap:wrap }
+a { color:var(--blue); text-underline-offset:3px }
+.top a { font-size:14px; text-decoration:none }
+a:hover { text-decoration:underline }
+label,summary,button { -webkit-tap-highlight-color:transparent }
+button,summary { cursor:pointer; color:inherit; font:inherit }
+button { border:0; border-radius:6px; background:none; padding:0 }
+:focus-visible { outline:3px solid var(--blue); outline-offset:4px }
+small,.over,.brand,.num,.stamp { font:600 11px/1.45 var(--mono); letter-spacing:.09em; text-transform:uppercase }
+.brand { display:flex; align-items:center; column-gap:10px; color:var(--muted) }
+.brand b { color:#e4ff7a }
+.logo { display:flex; gap:2px; height:15px; align-items:center }
+.logo i { width:7px; height:11px; background:#4d765d; border-radius:2px }
+.logo i:nth-child(2) { width:13px; background:var(--green); position:relative }
+.logo i:nth-child(2)::after { content:""; position:absolute; width:2px; height:19px; background:var(--amber); top:-4px; left:8px }
+.hero { position:relative; isolation:isolate; overflow:hidden; background:#151c18; border-radius:12px; padding:clamp(20px,4.7vw,40px); border:1px solid var(--line) }
+.hero::before,.hero::after { content:""; position:absolute; inset:0; z-index:-1 }
+.hero::before { background:url("assets/media-original.png") 55% 41%/210% auto no-repeat; inset:0 0 0 22% }
+.hero::after { background:linear-gradient(95deg,#131914 12%,#131914fa 32%,#131914cc 55%,#11151116 91%),linear-gradient(0deg,#101511aa,transparent 65%) }
+.stamp { color:#f5ff62; display:flex; gap:9px; align-items:center }
+.stamp::before { content:""; display:block; width:13px; height:20px; flex:none; background:#f5ff62; clip-path:polygon(47% 0,100% 0,60% 35%,100% 35%,7% 100%,33% 52%,0 52%) }
+#formato .shot { max-width:540px }
+#ajustes { max-width:612px }
+#herramientas { max-width:554px }
+#lote { max-width:520px }
+h1 { font-size:clamp(32px,5.7vw,53px); letter-spacing:-.05em; max-width:13ch; line-height:1.04; margin-block:13px; text-wrap:balance }
+.hero p { max-width:35ch; color:#d5ded6; line-height:1.4; font-size:clamp(16px,2.1vw,19px) }
+article { padding-block:clamp(26px,4vw,36px); border-bottom:1px solid var(--line) }
+h2 { font-size:clamp(21px,3.8vw,28px); font-weight:650; line-height:1.14; letter-spacing:-.03em; text-wrap:balance }
+h3 { font-size:17px; line-height:1.35; letter-spacing:-.01em }
+.heading { display:flex; gap:12px; align-items:baseline; margin-bottom:18px }
+.num { color:var(--green); font-size:13px; font-variant-numeric:tabular-nums }
+p { max-width:68ch }
+p+p { margin-top:12px }
+strong { font-weight:650 }
+code,kbd,samp { font:500 .87em/1.46 var(--mono) }
+code { color:#cae2d3; -webkit-user-select:all; user-select:all }
+samp { font-weight:600; color:var(--green) }
+kbd { border:1px solid #536159; border-bottom-width:2px; padding:1px 5px; border-radius:4px; background:var(--soft); white-space:nowrap; color:var(--ink) }
+.fine,figcaption { font-size:14px; color:var(--muted); line-height:1.5 }
+nav { display:none; gap:4px; margin-block:15px 19px; padding:4px; border-radius:9px; background:#0a0e0b; border:1px solid #28352c }
+.ready nav { display:flex }
+nav button { flex:1; padding:10px 6px; color:#c0cbc4; font-weight:600; font-size:14px; line-height:1.2 }
+nav button[aria-pressed=true],.copy { background:var(--green); color:#062514 }
+nav button:hover:not([aria-pressed=true]) { background:#25342a }
+.route+.route { margin-top:20px }
+.ready .route+.route { margin-top:0 }
+.route .over { color:var(--blue); margin-bottom:9px }
+.ready .route .over { display:none }
+.lead { font-size:clamp(17px,2.45vw,20px); line-height:1.45; letter-spacing:-.012em; max-width:58ch }
+.tip { border-left:2px solid var(--amber); margin-top:17px; padding:2px 0 2px 14px; font-size:15px; color:#e4e6d9 }
+.tip strong { color:var(--amber) }
+.shot { margin-top:16px }
+.shot img { display:block; width:100%; height:auto; border-radius:8px; border:1px solid var(--line) }
+.shot figcaption { margin-top:8px }
+.division { display:grid; gap:12px; padding:16px; background:var(--soft); border-radius:9px; margin-block:14px }
+.division label { margin:0; font-size:14px }
+.division input { width:100%; margin:0; accent-color:var(--green) }
+.division output { display:flex; gap:5px; font:600 13px/1.35 var(--mono); flex-wrap:wrap }
+.division output span { border:1px solid #42785b; color:var(--green); padding:9px 6px; border-radius:5px; flex:1 0 56px; text-align:center }
+.division output span:first-child,.division output span:last-child { color:var(--muted); border-color:var(--line) }
+.division small { color:var(--muted) }
+.row { display:grid; grid-template-columns:1fr 1fr; gap:22px; align-items:start }
+.row figure { margin-top:0 }
+.row h3 { margin-bottom:6px }
+.steps { list-style:none; margin:0; padding:0; display:grid; gap:16px }
+.steps h3 { color:var(--ink); font-size:16px; margin-bottom:4px }
+.steps p { font-size:15px; color:#d1dbd3 }
+details { margin-top:18px; border-top:1px dashed var(--line); padding-top:13px }
+summary { color:var(--blue); font-size:15px; font-weight:550; line-height:1.4 }
+details p,details li { font-size:15px }
+details>p:first-of-type,details>div { margin-top:12px }
+ul { padding-left:19px; margin:12px 0 0 }
+li+li { margin-top:7px }
+.match { display:flex; gap:12px; align-items:baseline; justify-content:space-between; border-bottom:1px solid var(--line); padding:10px 0; font-size:15px }
+.match:last-of-type { border:0 }
+.match b { flex-shrink:0; font-size:13px; color:var(--amber) }
+.match.yes b { color:var(--green) }
+.match em { display:block; color:var(--muted); font-style:normal; font-size:14px }
+.demo { border-bottom:none; padding-bottom:0 }
+.sample { border:1px solid #3c5746; padding:clamp(15px,3.2vw,24px); background:#151f19; border-radius:10px }
+.sample h2 { margin:8px 0 12px }
+.sample small { color:var(--green) }
+.sample p { font-size:15px }
+.copyrow { display:flex; align-items:center; gap:10px; margin:16px 0 8px; flex-wrap:wrap }
+.copy { width:fit-content; padding:9px 14px; font-size:14px; font-weight:650; line-height:1.3; display:none }
+.ready .copy:not([hidden]) { display:inline-block }
+.copy:disabled { background:#354439; color:#b6c4b8; cursor:default }
+.copy:hover:enabled { background:#94ffc3 }
+.status { color:var(--blue); font-size:13px }
+textarea { display:block; background:#0b100d; color:var(--ink); width:100%; min-height:110px; border-radius:8px; border:1px solid #46574b; font:inherit; margin-top:14px; padding:13px; resize:vertical }
+textarea::placeholder { color:#9baaa1 }
+footer { padding-block:22px 40px; display:flex; flex-wrap:wrap; gap:8px 20px; justify-content:space-between; font-size:14px }
+.magnify { display:block; width:100%; cursor:zoom-in }
+.magnify:hover img { border-color:var(--green) }
+dialog { background:var(--bg); color:var(--ink); border:1px solid var(--line); padding:10px; max-width:96vw; max-height:96vh; border-radius:12px }
+dialog::backdrop { background:#040806e0 }
+dialog button { display:block; margin:0 0 8px auto; font-size:14px; padding:6px 12px; background:var(--soft) }
+dialog div { overflow:auto; max-width:calc(96vw - 28px); max-height:calc(96vh - 74px) }
+dialog img { display:block; max-width:none }
+
+@media (max-width:739px) {
+  .row { grid-template-columns:1fr; gap:18px }
+  .row img { max-width:505px; margin:auto }
+  .hero::before { inset:0 0 0 14%; background-size:235% auto; background-position:54% 41% }
+  .hero::after { background:linear-gradient(87deg,#131914 5%,#131914c9 56%,#13191418 97%),linear-gradient(0deg,#101511db,transparent 70%) }
+  .hero p { max-width:30ch }
+}
+@media (max-width:435px) {
+  .top { padding-block:13px }
+  .brand { font-size:10px; gap:7px }
+  nav button { font-size:13px }
+  .hero::before { inset:0; background-position:54% 41%; background-size:270% auto }
+  .hero p { font-size:15px }
+  .match { gap:8px }
+  .heading { gap:8px }
+  .stamp { font-size:10px }
+}
+@media print {
+  :root { background:white; color:black; color-scheme:light; font-size:11pt }
+  body *:not(img) { color:black!important; background:transparent!important }
+  .hero::before,.hero::after,nav,.ready nav,.copyrow,#opinion,footer,.top a { display:none!important }
+  .route[hidden],.ready .route .over { display:block!important }
+  .route { margin-block:12px!important }
+  figure,.heading { break-inside:avoid }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span> Shepherdr <b>/ Slopcore Mode</b></div>
+  <a href="#demo">Ver un ejemplo ↓</a>
+</header>
+<main>
+  <div class="hero">
+    <div class="stamp">Slopcore Mode</div>
+    <h1>De la sesión al montaje</h1>
+    <p>Mantén la conversación a la vista mientras montas una película o ensayas una presentación. Marca los cambios en cada escena y envíalos juntos al agente cuando acabes el pase.</p>
+  </div>
+
+  <article id="abrir">
+    <div class="heading"><span class="num">01</span><h2>¿Desde dónde empiezas?</h2></div>
+    <nav aria-label="Elige tu punto de partida">
+      <button type="button" aria-controls="agente" aria-pressed="true">Veo la claqueta</button>
+      <button type="button" aria-controls="preparar" aria-pressed="false">No veo la claqueta</button>
+      <button type="button" aria-controls="carpeta" aria-pressed="false">Tengo una carpeta</button>
+    </nav>
+    <div class="route" id="agente">
+      <h3 class="over">Con storyboard</h3>
+      <p class="lead">La claqueta en la cola indica que hay un <code>storyboard.json</code> válido en la raíz de la sesión. Selecciona esa sesión y pulsa <samp>Scenes</samp> en la barra derecha. Para ver el montaje completo puedes ir directamente a <samp>Preview</samp>.</p>
+      <figure class="shot">
+        <img src="assets/media-welcome.png" alt="Sesión color de Orbit con la claqueta en la cola y Scenes y Preview en la barra derecha" width="1276" height="500">
+        <figcaption>En Orbit, la sesión color ya detectó el storyboard. Cada sesión recuerda su propio panel.</figcaption>
+      </figure>
+      <p class="tip">El terminal sigue a la izquierda. Arrastra el separador para ajustar el espacio. En la misma barra puedes abrir <samp>Browser</samp> y <samp>Files</samp>. Dentro de <samp>Browser</samp>, pulsa <samp>Resources</samp> para mostrar u ocultar los enlaces junto a la página. El marcador junto a la dirección guarda un enlace en la sesión. Pulsa de nuevo el botón activo para cerrar el panel. <kbd>⌥⌘3</kbd> abre o cierra el storyboard.</p>
+    </div>
+    <div class="route" id="preparar">
+      <h3 class="over">Sin storyboard</h3>
+      <p class="lead">Haz clic derecho en el agente local y elige <samp>Prepare Storyboard…</samp>. Se abre una ventana para preparar el primer storyboard en su carpeta.</p>
+      <p>Si ya hay un storyboard, comprueba la raíz con <samp>Show Folder in Finder</samp>. El archivo debe ser válido y estar en la carpeta exacta de esa sesión. Las sesiones remotas, desconectadas o aún en arranque quedan fuera.</p>
+      <p class="tip">La detección se actualiza al cambiar de carpeta y cada cuatro segundos. Puedes escribir <code>slopcore</code> en <kbd>⌘T</kbd> para localizar otras sesiones compatibles.</p>
+    </div>
+    <div class="route" id="carpeta">
+      <h3 class="over">Desde una carpeta</h3>
+      <p class="lead">Pulsa <kbd>⌘O</kbd> o elige <samp>File → Open Production Folder…</samp>. Selecciona la raíz de la producción.</p>
+      <p>Shepherdr usa el agente seleccionado si trabaja en esa carpeta o el único que coincida. Si hay varios candidatos, te deja elegir. Si no hay ninguno, inicia una sesión en la cola. El selector indica qué agente se iniciará. Abrir la carpeta no le envía instrucciones.</p>
+      <p class="tip">Para explorar y comparar archivos sin iniciar un agente, elige <samp>File → Inspect Media…</samp>. Para editar o comentar, abre la carpeta con una sesión.</p>
+    </div>
+  </article>
+
+  <article id="formato">
+    <div class="heading"><span class="num">02</span><h2>Cómo aparece el storyboard</h2></div>
+    <p class="lead">El proyecto se reconoce por un único archivo, <a href="storyboard.schema.json"><code>storyboard.json</code></a>, en la raíz de la carpeta de la sesión. Puedes conservar los guiones y los medios en su sitio.</p>
+    <p>En <samp>Prepare Storyboard…</samp>, elige <samp>Video</samp> para un montaje continuo o <samp>Presentation</samp> si vas a hacer pausas para hablar. Después podrás cambiarlo con el icono de ajustes.</p>
+    <figure class="shot">
+      <img src="assets/media-setup.png" alt="Cuatro archivos en Orbit y opciones para pedir un storyboard al agente color o crearlo a mano" width="540" height="480">
+      <figcaption>Orbit ya tiene cuatro archivos. Hemos elegido Presentation. «Ask color · codex» identifica al agente que recibirá la petición.</figcaption>
+    </figure>
+    <ol class="steps" style="margin-top:18px">
+      <li><h3>Ya tienes archivos de la producción</h3><p><samp>Build from Folder</samp> pide al agente que agrupe tomas y referencias. Incluso antes del primer render, <code>S02.md</code> y <code>S02.blend</code> pueden formar una escena con sus dos archivos vinculados. Revisa las duraciones provisionales y elige qué toma entra en el montaje.</p></li>
+      <li><h3>Tienes un guion, una idea o una letra</h3><p>Escríbela en el campo del storyboard y pulsa <samp>Create from Brief</samp>. Si dejas abierta la preparación, el primer storyboard válido se abre en esa sesión. Si vuelves al terminal, aparecerá la claqueta cuando el agente termine.</p></li>
+      <li><h3>Quieres preparar una escena a mano</h3><p>Pulsa <samp>Create Empty Storyboard</samp>. Shepherdr crea el documento sin pedirle nada al agente. Ya en Slopcore, elige <samp>+ First Scene</samp> o abre un clip en <samp>Library</samp> y usa <samp>+ New Scene</samp>. Guarda con <kbd>⌘S</kbd>.</p></li>
+    </ol>
+    <details>
+      <summary>Formato, skills y agentes que ya estaban abiertos</summary>
+      <p>El documento usa <code>shepherdr.storyboard/1</code>. El orden de <code>scenes</code> define el montaje. Cada escena conserva un identificador fijo y un número de texto que puedes cambiar. <code>settings</code> guarda el título, la reproducción, la duración y la posición de las letras.</p>
+      <p>El kit v12 de <samp>Settings → Agents</samp> incluye <code>shepherdr-storyboard-new</code> y <code>shepherdr-storyboard-import</code>. Los botones también envían las instrucciones a la sesión activa. Si el agente crea el primer storyboard en el terminal, verás la claqueta en la cola cuando Shepherdr lo detecte.</p>
+      <p>El comando <code>shepherdr storyboard new --presentation</code> muestra una propuesta. <code>--write</code> crea un archivo nuevo sin sobrescribir otro. El asistente usa Python 3. Sin él, la skill explica cómo escribir el documento.</p>
+    </details>
+  </article>
+
+  <article id="escenas">
+    <div class="heading"><span class="num">03</span><h2>De la escena a sus archivos</h2></div>
+    <p class="lead">En <samp>Scenes</samp> elige una miniatura para reproducir esa escena con su tramo de música. Arrástrala para cambiar el orden. En el centro ves la imagen montada y a la derecha puedes inspeccionar la escena o sus comentarios.</p>
+    <figure class="shot">
+      <img src="assets/media-board.png" alt="Storyboard de Orbit con sus cuatro escenas, las dos tomas de S01 y el agente color" width="1216" height="780">
+      <figcaption>Orbit tiene tres escenas con imagen y una tarjeta de cierre. El bocadillo ámbar de S01 indica que hay feedback abierto.</figcaption>
+    </figure>
+    <p>En <samp>Scene</samp> verás la toma elegida y sus alternativas. El lápiz cambia el número, el título, las notas, la duración, el sonido y los efectos. El clip de <samp>Linked Assets</samp> permite asociar imágenes, guiones y archivos de Blender.</p>
+    <p>Abre un guion desde ahí, desde <samp>Library → Text</samp> o a través del árbol de <samp>Files</samp> (<kbd>⌥⌘F</kbd>). El botón de carpeta junto a la raíz del árbol la abre en Finder. Alterna entre el texto con formato y su código Markdown con <samp>Aa</samp> y <samp>&lt;/&gt;</samp>. Guarda con <kbd>⌘S</kbd> y vuelve a <samp>Scenes</samp>. El navegador conserva sus propias pestañas.</p>
+    <figure class="shot">
+      <img src="assets/markdown-slopcore.png" alt="El guion de Orbit seleccionado en el árbol de Files, junto al terminal de la sesión" width="1000" height="710">
+      <figcaption>Files también abre imágenes, audio, vídeo y código fuente con resaltado de sintaxis. Puedes usarlo en una sesión local sin storyboard.</figcaption>
+    </figure>
+    <p><samp>Library</samp> muestra los archivos de la carpeta. <samp>Original</samp> abre la toma entera en el fotograma que corresponde al montaje. Explora incluso lo que quedó fuera del recorte. En una tarjeta con audio abre el sonido y, después de la última imagen, la canción que sigue sonando. <samp>Back to Edit</samp> te devuelve al instante que estabas viendo.</p>
+    <figure class="shot">
+      <img src="assets/media-original.png" alt="Toma original con el tramo usado en el montaje señalado en cian" width="865" height="710">
+      <figcaption>Con I y O puedes marcar un nuevo intervalo en el original sin recortar el archivo.</figcaption>
+    </figure>
+    <p>Al cambiar la toma o el recorte, <samp>Previous edits</samp> conserva el montaje anterior. Puedes verlo y recuperar su selección y duración. Conserva los archivos originales para poder reproducir esas versiones.</p>
+    <h3 style="margin-top:22px">Qué pasa al dividir una escena</h3>
+    <p>Las tijeras crean partes iguales. <samp>Split Here</samp> corta donde has pausado. Cada parte mantiene sus archivos y recibe su propio identificador. Los comentarios del original siguen ligados a su versión.</p>
+    <div class="division">
+      <label for="parts">Simula la división de S02 en <strong id="quantity">3</strong> partes</label>
+      <input id="parts" type="range" min="2" max="6" step="1" value="3">
+      <output id="result" for="parts" aria-live="polite"><span>S01</span><span>s02a</span><span>s02b</span><span>s02c</span><span>S03</span></output>
+      <small>Ejemplo interactivo de esta guía. La duración total se conserva y el proyecto queda intacto.</small>
+    </div>
+    <p>La etiqueta es texto. Después de <code>s99</code> viene <code>s100</code>. Al subdividir una parte se reajustan las letras de esa familia de escenas.</p>
+    <h3 style="margin-top:22px">Una canción, varias escenas</h3>
+    <p>Pulsa el icono de ajustes o elige <samp>… → Storyboard Settings…</samp>. Añade la letra o los subtítulos con su inicio y fin en el tiempo de la película. Las líneas pueden atravesar un cambio de escena. Las verás tanto en <samp>Scenes</samp> como en <samp>Preview</samp>, junto al blanco y negro y los fundidos que hayas elegido.</p>
+    <figure class="shot" id="ajustes">
+      <img src="assets/media-settings.png" alt="Ajustes de Orbit con Presentation, duración de la pista más larga y dos líneas sincronizadas" width="612" height="556">
+      <figcaption>En Orbit la imagen dura 7,55 segundos y la música 12. Puedes mantener la canción hasta el final sobre negro o cortarla con la imagen.</figcaption>
+    </figure>
+    <p>Si la canción acaba antes, la imagen continúa. En cada escena, <samp>Auto</samp> conserva el audio del clip cuando no hay banda sonora. <samp>Mix</samp> lo suma a la canción y <samp>Mute</samp> silencia solo ese clip.</p>
+  </article>
+
+  <article id="guardar">
+    <div class="heading"><span class="num">04</span><h2>Del montaje al agente activo</h2></div>
+    <p class="lead">Abre <samp>Preview</samp> para ver la película sin el inspector de escena. Cuando veas algo que cambiarías, pulsa <kbd>R</kbd> en el visor o <samp>Review</samp>. La imagen se detiene y el montaje queda abierto.</p>
+    <figure class="shot">
+      <img src="assets/media-cut.png" alt="Montaje de Orbit con la primera escena y la pista de música bajo la imagen" width="820" height="710">
+      <figcaption>En la tira inferior puedes saltar entre escenas. La letra sigue el reloj de la película y la onda continúa después de la última tarjeta.</figcaption>
+    </figure>
+    <div class="row" style="margin-top:22px">
+      <div>
+        <h3>Una nota, tres tiempos</h3>
+        <p>En Orbit, el instante <strong>1,400 s</strong> de la película coincide con el <strong>1,400 s</strong> de S01. Como se recortaron los primeros 400 ms de la toma, el fotograma original está en <strong>1,800 s</strong>.</p>
+        <p>Escribe el cambio y pulsa <samp>Add to Batch</samp> o <kbd>⌘Return</kbd>. La nota y los cambios actuales se guardan en la producción. El agente aún no recibe nada. Sigue revisando la película o cambia a <samp>Scenes</samp> para añadir más notas al mismo lote.</p>
+        <p>Para marcar una zona, abre <samp>Original</samp> y dibuja un recuadro. Para revisar la música, usa la onda junto a <samp>Review</samp>.</p>
+      </div>
+      <figure class="shot">
+        <img src="assets/media-review.png" alt="Primera nota de Preview sobre S01 con los tiempos de la película, la escena y Flight A" width="820" height="710">
+        <figcaption>Al guardar la primera nota de Preview se abre su panel. Puedes ocultarlo con la cruz y recuperarlo con el bocadillo. La captura opcional incluye letra y efectos. En Original se captura la fuente limpia.</figcaption>
+      </figure>
+    </div>
+    <h3 style="margin-top:22px">Un solo encargo para todo el pase</h3>
+    <p>Pulsa <samp>Batch</samp> para comprobar el destinatario y la lista. El signo menos saca una nota del lote y conserva el comentario original. <samp>Other open reviews</samp> permite recuperarla. Puedes cerrar esta ventana con <samp>Keep Reviewing</samp> y continuar más tarde. Este Mac recuerda la selección al reabrir el proyecto.</p>
+    <figure class="shot" id="lote">
+      <img src="assets/media-batch.png" alt="Dos notas de Scenes y Preview listas para enviarse juntas al agente color" width="520" height="439">
+      <figcaption>Al pulsar Send Batch, el agente recibe un único mensaje con los dos comentarios. Puede resolverlos mientras tú sigues trabajando.</figcaption>
+    </figure>
+    <p>El agente recibe las referencias y tiempos de cada nota. Se le pide que responda por separado, indique los bloqueos y deje las propuestas para tu revisión. Tú decides qué entra en el montaje. El envío del lote no autoriza gastos.</p>
+    <details>
+      <summary>El agente está ocupado o no aparece</summary>
+      <p>Solo se puede vincular un agente local de la misma carpeta. Una subcarpeta, otro worktree o una máquina remota cuentan como ubicaciones distintas. Comprueba la carpeta en Agents con <samp>Show Folder in Finder</samp>.</p>
+      <p>Si el agente está ocupado, el envío espera mientras siga vinculado y Shepherdr siga abierta. Al cambiar de agente en ese proyecto o pulsar <samp>Stop Sending</samp> se cancelan los envíos pendientes. Las notas guardadas permanecen en <samp>Reviews</samp>. Si un archivo cambia antes del envío, recuperas las notas pendientes en el lote. Si la entrega es incierta, comprueba la sesión antes de reenviar.</p>
+    </details>
+    <details>
+      <summary>Dónde se guarda el trabajo</summary>
+      <p>El montaje, las versiones, las notas del ponente y los comentarios viven en <code>storyboard.json</code>. Los PNG opcionales se guardan en <code>storyboard/frames/</code>. Quien tenga acceso a esos archivos podrá leerlos.</p>
+      <p>Las respuestas del agente se leen de <code>storyboard/inbox/</code>. Pulsa <samp>Save Reply</samp> para conservar una propuesta y <samp>Use B in Cut</samp> para elegirla. <samp>Resolve</samp> cierra el comentario.</p>
+    </details>
+    <details>
+      <summary>Cómo pedir una propuesta de audio o vídeo</summary>
+      <p><samp>… → Generation Tools…</samp> busca Higgsfield, Suno, Runway y ElevenLabs en la configuración MCP de Codex o Claude Code. La configuración por sí sola no acredita acceso. Elige un servicio, describe el resultado para una escena o para el proyecto y pulsa <samp>Ask for proposal</samp>. Puedes incluir la ruta de la toma seleccionada.</p>
+      <figure class="shot" id="herramientas">
+        <img src="assets/media-tools.png" alt="Panel Tools de la sesión color con Suno configurado y un encargo de música para S03" width="554" height="553">
+        <figcaption>Ejemplo con configuración simulada. Solo se incluye la referencia de la toma si marcas su casilla.</figcaption>
+      </figure>
+      <p>El agente recibe una petición de propuesta con referencias, parámetros y coste estimado. No autoriza generar, subir archivos ni gastar créditos. El panel no controla los gastos de herramientas externas.</p>
+    </details>
+  </article>
+  <article id="presentar">
+    <div class="heading"><span class="num">05</span><h2>Ensaya y presenta sin conexión</h2></div>
+    <p class="lead">En <samp>Presentation</samp> cada escena espera en su último fotograma mientras hablas. El tiempo de tu intervención queda fuera del montaje.</p>
+    <ol class="steps" style="margin-top:18px">
+      <li><h3>Prepara cada pase</h3><p>Elige <samp>Then → Wait</samp> para esperar o <samp>Auto</samp> para enlazar varias escenas. Si no hay imagen, activa <samp>Title card</samp> para escribir lo que verá el público. Déjala vacía para mostrar negro. Las notas del ponente quedan fuera del vídeo.</p></li>
+      <li><h3>Ensaya en Preview</h3><p>Espacio reproduce, pausa o continúa desde una espera. Las flechas cambian de pase. El botón de repetición vuelve a reproducir el pase. <kbd>R</kbd> sigue abriendo una revisión para el agente.</p></li>
+      <li><h3>Llévate un solo archivo</h3><p>Con <samp>Export Single HTML…</samp> los vídeos van dentro del HTML. Ábrelo en un navegador compatible sin conexión ni Shepherdr. Para charlas largas, <samp>Export Presentation Folder…</samp> consume menos memoria en el navegador. En ese caso conserva juntos <code>index.html</code> y <code>media/</code>. <kbd>⇧⌘E</kbd> exporta la película continua.</p></li>
+    </ol>
+    <p class="tip">En el navegador, espacio o → inicia el pase preparado o avanza. ← prepara el anterior. <kbd>P</kbd> pausa, <kbd>R</kbd> repite y <kbd>F</kbd> activa la pantalla completa. El primer pase espera hasta que tú lo inicies.</p>
+  </article>
+
+  <article class="demo" id="demo">
+    <div class="sample">
+      <small>Ejemplo · Orbit</small>
+      <h2>Compara una corrección antes de aceptarla</h2>
+      <p>Orbit es el proyecto ficticio de las capturas. Tiene cuatro escenas, dos líneas, una canción y una corrección pendiente. Puedes seguir estos pasos en tu proyecto cuando el agente te proponga una toma alternativa.</p>
+      <ol class="steps">
+        <li><p><strong>1.</strong> En tu sesión, abre <samp>Scenes</samp> en la barra derecha. Pulsa el bocadillo de <samp>Reviews</samp> sobre las miniaturas y elige una propuesta de <samp>Incoming</samp>.</p></li>
+        <li><p><strong>2.</strong> Compara la toma original con la alternativa. En Orbit, fíjate en el destello de la estrella. Hasta aquí el montaje sigue intacto.</p></li>
+        <li><p><strong>3.</strong> Para conservar la respuesta, pulsa <samp>SAVE REPLY</samp>. Si eliges la alternativa para el montaje, pulsa <samp>USE B IN CUT</samp> y <kbd>⌘S</kbd>. Abre <samp>Preview</samp> para comprobar el resultado.</p></li>
+      </ol>
+      <figure class="shot">
+        <img src="assets/media.png" alt="Corrección de Orbit recibida en Reviews. La toma A es ámbar y la B es azul" width="1080" height="730">
+        <figcaption>La misma estrella en A y B. La propuesta ya trae la correspondencia entre 0,640 s y 0,240 s.</figcaption>
+      </figure>
+    </div>
+  </article>
+
+  <article id="opinion">
+    <div class="heading"><span class="num">06</span><h2>Ensaya un comentario</h2></div>
+    <label for="notes">¿Qué cambiarías en la toma de Orbit?</label>
+    <textarea id="notes" placeholder="En S01, mantén el destello de la estrella…" maxlength="4000"></textarea>
+    <div class="copyrow">
+      <button class="copy" id="comment" type="button" disabled>Copiar comentario</button>
+      <span class="status" id="comment-status" role="status"></span>
+    </div>
+    <p class="fine">Esta página solo guarda el borrador hasta que la recargues. Para enviar una revisión con el fotograma y su contexto, copia el texto y pégalo en <samp>Review</samp> en tu proyecto.</p>
+  </article>
+</main>
+<footer><a href="#abrir">Volver a las opciones de apertura ↑</a><a href="MEDIA.md">Guía técnica en inglés</a></footer>
+<dialog id="zoom" aria-label="Captura ampliada"><button type="button" autofocus>Cerrar ×</button><div><img alt=""></div></dialog>
+<script>
+(() => {
+  const byID = id => document.getElementById(id);
+  const routes = [...document.querySelectorAll('nav button')];
+  function choose(button) {
+    for (const other of routes) {
+      other.setAttribute('aria-pressed', String(other === button));
+      byID(other.getAttribute('aria-controls')).hidden = other !== button;
+    }
+  }
+  routes.forEach(button => button.addEventListener('click', () => choose(button)));
+  choose(routes[0]);
+  document.documentElement.classList.add('ready');
+
+  byID('parts').addEventListener('input', event => {
+    const n = Number(event.target.value);
+    byID('quantity').textContent = String(n);
+    const labels = ['S01', ...Array.from({length: n}, (_, i) => 's02' + String.fromCharCode(97+i)), 'S03'];
+    byID('result').replaceChildren(...labels.map(label => {
+      const item = document.createElement('span');
+      item.textContent = label;
+      return item;
+    }));
+  });
+
+  const notes = byID('notes');
+  const comment = byID('comment');
+  notes.addEventListener('input', () => {
+    comment.disabled = !notes.value.trim();
+    byID('comment-status').textContent = '';
+  });
+  async function copy(field, status, message) {
+    try {
+      await navigator.clipboard.writeText(field.value.trim());
+      status.textContent = message;
+    } catch {
+      field.focus();
+      field.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      status.textContent = copied ? message : 'Pulsa ⌘C para copiar la selección.';
+    }
+  }
+  comment.addEventListener('click', () => copy(notes, byID('comment-status'), 'Copiado. Pégalo en Review con ⌘V.'));
+  const zoom = byID('zoom');
+  if (zoom.showModal) {
+    document.querySelectorAll('figure img').forEach(image => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'magnify';
+      button.setAttribute('aria-label', 'Ampliar · ' + image.alt);
+      const old = image.closest('a') || image;
+      old.replaceWith(button);
+      button.append(image);
+      button.addEventListener('click', () => {
+        const large = zoom.querySelector('img');
+        large.src = image.src;
+        large.alt = image.alt;
+        zoom.showModal();
+        const view = zoom.querySelector('div');
+        view.scrollTo((large.width-view.clientWidth)/2, (large.height-view.clientHeight)/2);
+      });
+    });
+    zoom.querySelector('button').addEventListener('click', () => zoom.close());
+    zoom.addEventListener('click', event => { if (event.target === zoom) zoom.close(); });
+  }
+})();
+</script>
+</body>
+</html>

@@ -158,6 +158,11 @@ struct SessionContext {
     var canConnect: Bool { machine.connection == .online }
 }
 
+enum SessionPanel: String, CaseIterable {
+    case browser = "Browser", files = "Files", scenes = "Scenes", preview = "Preview"
+    var isProduction: Bool { self == .scenes || self == .preview }
+}
+
 /// What a session keeps while you work elsewhere, and across restarts: its prompt editor, its
 /// browser tabs and profile, and the links collected from it.
 @MainActor @Observable
@@ -165,23 +170,72 @@ final class SessionWorkspace {
     /// The prompt editor is optional; the terminal is where you normally type.
     var isEditorOpen = false { didSet { if isEditorOpen != oldValue { save() } } }
     let browser: SessionBrowser
+    let files: SessionBrowser
+    private var auxiliary: SessionPanel?
+    var panel: SessionPanel? { auxiliary ?? (files.isVisible ? .files : browser.isVisible ? .browser : nil) }
+    /// Opening a storyboard is asynchronous. A later panel or link takes precedence.
+    var openingStoryboard: SessionPanel?
+    var showsFileTree = true
+    var expandedFolders = Set<URL>()
+
+    func show(_ destination: SessionPanel?) {
+        openingStoryboard = nil
+        auxiliary = destination?.isProduction == true ? destination : nil
+        files.isVisible = destination == .files
+        browser.isVisible = destination == .browser
+    }
+
+    func toggle(_ destination: SessionPanel) {
+        show(panel == destination ? nil : destination)
+    }
     /// The browser profile chosen for this session instead of its machine's.
     var browserProfileChoice: String? { didSet { if browserProfileChoice != oldValue { save() } } }
-    /// Pull requests, issues and Claude artifacts the session linked to, newest first.
+    /// Pull requests, issues, Claude artifacts and pinned links, newest first.
     private(set) var resources: [SessionResource] = []
+    private(set) var showsResources: Bool
+    /// Keep a longer list open when returning from a link in another tab.
+    var expandedResourceKinds = Set<SessionResource.Kind>()
     @ObservationIgnored private var persist: ((SessionStateStore.State) -> Void)?
 
     /// - Parameter profile: the profile its browser starts in: the one chosen for it, or its machine's.
     init(restoring state: SessionStateStore.State = .init(), profile: BrowserProfile = .standard,
          persist: ((SessionStateStore.State) -> Void)? = nil) {
-        browser = SessionBrowser(profile: profile)
+        browser = SessionBrowser(profile: profile, kind: .session)
+        files = SessionBrowser(profile: profile, kind: .files)
         browserProfileChoice = state.browserProfile
         isEditorOpen = state.showsEditor
         // Older versions could keep a GitHub number twice, as a pull request and as an issue.
         resources = SessionResources.merge([], into: state.resources)
-        browser.restore(state.tabs, selected: state.selectedTab, visible: state.showsBrowser)
+        showsResources = state.showsResources ?? true
+        // Migrate local writing tabs saved in the web strip before the Files panel.
+        let selected = state.selectedTab.flatMap { state.tabs.indices.contains($0) ? state.tabs[$0] : nil }
+        let pages = state.tabs.filter { !SessionBrowser.belongsInFiles($0) }
+        let documents = (state.files ?? []).filter(\.isFileURL) + state.tabs.filter(SessionBrowser.belongsInFiles)
+        let migrated = selected.map(SessionBrowser.belongsInFiles) == true && state.showsBrowser
+        browser.restore(pages, selected: selected.flatMap { pages.firstIndex(of: $0) }, visible: state.showsBrowser && !migrated)
+        files.restore(documents, selected: state.selectedFile ?? selected.flatMap { documents.firstIndex(of: $0) }, visible: false)
+        files.isVisible = migrated || state.showsFiles == true
         self.persist = persist
         browser.onChange = { [weak self] in self?.save() }
+        files.onChange = { [weak self] in self?.save() }
+        files.links = browser
+        browser.route = { [weak self] url in
+            guard let self else { return false }
+            if let url, SessionBrowser.belongsInFiles(url) {
+                files.open(url)
+                return true
+            }
+            openingStoryboard = nil
+            auxiliary = nil
+            files.isVisible = false
+            return false
+        }
+        files.route = { [weak self] url in
+            guard let self, let url, url.isFileURL else { return true }
+            show(.files)
+            showsFileTree = true
+            return false
+        }
     }
 
     /// Where it saves itself from now on, as when its session came back in a new terminal.
@@ -194,6 +248,31 @@ final class SessionWorkspace {
         save()
     }
 
+    func toggleResources() {
+        openingStoryboard = nil
+        showsResources.toggle()
+        save()
+    }
+
+    /// Save what the address field shows, including a pasted link before Return.
+    /// Only the page already loaded in this tab can supply a title.
+    func resourceForAddress(_ address: String) -> SessionResource? {
+        guard let url = BrowserAddress.url(from: address), url.user == nil, url.password == nil else { return nil }
+        let page = browser.selected
+        let title = page?.url == url && page?.isLoading == false ? page?.title : nil
+        return SessionResource(pinned: url, title: title)
+    }
+
+    func addResource(_ resource: SessionResource) {
+        // A deliberate bookmark should survive a previous failed automatic lookup.
+        // It doesn't need a second request to the page in the background.
+        if let existing = resources.first(where: { $0.key == resource.key }) {
+            if existing.isMissing { update(existing.key) { $0.found(title: resource.title) } }
+        } else {
+            collect([resource.found(title: nil)])
+        }
+    }
+
     func remove(_ resource: SessionResource) {
         resources.removeAll { $0.key == resource.key }
         save()
@@ -201,18 +280,21 @@ final class SessionWorkspace {
 
     /// Opens a resource in the session's browser and counts the visit.
     func open(_ resource: SessionResource) {
-        browser.open(resource.url)
+        // A PR's Files view and its base URL represent the same resource.
+        let openTab = browser.tabs.first { $0.resourceKey == resource.key }
+        browser.open(openTab?.url ?? resource.url)
         countOpen(of: resource.url)
     }
 
     /// Counts a visit to a link if it is one of the session's resources.
     func countOpen(of url: URL) {
-        guard let key = SessionResource(url: url)?.key, let index = resources.firstIndex(where: { $0.key == key }) else { return }
+        let key = SessionResource(url: url)?.key ?? url.absoluteString
+        guard let index = resources.firstIndex(where: { $0.key == key }) else { return }
         resources[index].opens += 1
         save()
     }
 
-    /// Resources whose pages may exist: the ones the panel lists.
+    /// Only links that haven't been marked as missing appear in the Resources list.
     var visibleResources: [SessionResource] { resources.filter { !$0.isMissing } }
 
     /// Records what a check found out about a resource.
@@ -230,7 +312,11 @@ final class SessionWorkspace {
         let kept = browser.tabs.filter { $0.url.map { $0.scheme != "about" } ?? false }
         state.tabs = kept.compactMap(\.url)
         state.selectedTab = kept.firstIndex { $0.id == browser.selected?.id }
+        state.showsResources = showsResources ? nil : false
         state.showsBrowser = browser.isVisible
+        state.files = files.tabs.isEmpty ? nil : files.tabs.compactMap(\.url)
+        state.selectedFile = files.tabs.firstIndex { $0.id == files.selected?.id }
+        state.showsFiles = files.isVisible ? true : nil
         state.showsEditor = isEditorOpen
         state.resources = resources
         state.browserProfile = browserProfileChoice
@@ -260,6 +346,7 @@ struct NewSessionDraft: Identifiable {
     var compass: FromCompass?
     /// A new worktree's branch, for a session that works apart from the folder's own checkout.
     var worktreeBranch: String?
+    var mediaRoot: URL?
     /// Links the session starts with in its resources, such as the issue it implements.
     var pins: [URL] = []
 }
@@ -268,11 +355,13 @@ struct NewSessionDraft: Identifiable {
 @MainActor @Observable
 final class AppModel {
     let cluster: ClusterStore
+    @ObservationIgnored private let terminalClient: any HerdrTerminalClient
     let order: SessionOrderStore
     let relations: SessionRelationStore
     let sessionStates: SessionStateStore
     var selection: Destination = .overview {
         didSet {
+            if selectedID != oldValue.sessionID { selectStoryboardSession() }
             sessionStates.lastSelection = selectedID
             checksMonitor.watch(selectedID)
             if let selectedID, selectedID != oldValue.sessionID { courier.sessionOpened(selectedID) }
@@ -293,7 +382,7 @@ final class AppModel {
             if let id = compass.terminal, drafts[id] != oldValue[id] { compass.noteTyping() }
         }
     }
-    /// The queue of sessions, or Compass.
+    /// Slopcore is a view of one session inside Agents.
     var mode: AppMode = AppMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .agents {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "mode")
@@ -303,6 +392,7 @@ final class AppModel {
     }
     /// The Compass agent, its page and its schedule.
     let compass = CompassController()
+    let mediaSessions = MediaSessions(batchDefaults: .standard)
     private(set) var history: [Agent.ID: [String]] = [:]
     /// Incremented to ask the visible prompt editor to take keyboard focus.
     var promptFocusRequest = 0
@@ -383,8 +473,10 @@ final class AppModel {
     let relay = RemoteRelay()
 
     init(cluster: ClusterStore = ClusterStore(), order: SessionOrderStore = SessionOrderStore(),
-         relations: SessionRelationStore = SessionRelationStore(), sessionStates: SessionStateStore = SessionStateStore()) {
+         relations: SessionRelationStore = SessionRelationStore(), sessionStates: SessionStateStore = SessionStateStore(),
+         terminalClient: any HerdrTerminalClient = CLIHerdrClient()) {
         self.cluster = cluster
+        self.terminalClient = terminalClient
         self.order = order
         self.relations = relations
         self.sessionStates = sessionStates
@@ -533,9 +625,14 @@ final class AppModel {
             if let notice = sessionNotices.removeValue(forKey: old), sessionNotices[new] == nil { sessionNotices[new] = notice }
             // Its splits came back in new terminals too.
             focusedPanes[old] = nil
-            if let workspace = workspaces.removeValue(forKey: old), workspaces[new] == nil {
-                workspace.save(to: persistence(for: new))
-                workspaces[new] = workspace
+            if let workspace = workspaces.removeValue(forKey: old) {
+                if let existing = workspaces[new] {
+                    workspace.browser.closeAll(keepingDraftsIn: existing.browser)
+                    workspace.files.closeAll(keepingDraftsIn: existing.files)
+                } else {
+                    workspace.save(to: persistence(for: new))
+                    workspaces[new] = workspace
+                }
             }
         }
         if let id = selectedID, let new = moves[id] { selection = .session(new) }
@@ -724,8 +821,19 @@ final class AppModel {
 
     var showsMachineNames: Bool { cluster.machines.count > 1 }
     var selectedID: Agent.ID? { if case .session(let id) = selection { id } else { nil } }
-    /// The session the window's commands act on: the one open in Agents, or Compass's agent.
-    var focusedID: Agent.ID? { mode == .compass ? compass.agentID : selectedID }
+    /// Browsing files or links keeps the storyboard in memory but releases the terminal splits.
+    var showsStoryboard: Bool {
+        guard let id = selectedID, slopcoreStudio != nil else { return false }
+        return workspaces[id]?.panel?.isProduction == true
+    }
+    /// The agent terminal stays available in every session panel.
+    var focusedID: Agent.ID? {
+        switch mode {
+        case .agents:
+            selectedID
+        case .compass: compass.agentID
+        }
+    }
     /// Sessions and shells in sidebar order, for stepping through them.
     private var navigableIDs: [Agent.ID] {
         listedMembers.map(\.agentID) + ungroupedShells.map(\.id)
@@ -757,7 +865,7 @@ final class AppModel {
         // The session first: switching modes notes a visit to whatever is selected then.
         selection = .session(id)
         mode = .agents
-        focusInput(of: id)
+        if focusedID == id { focusInput(of: id) }
     }
 
     /// Puts text in a session's prompt editor for you to send, after any draft already there.
@@ -784,9 +892,11 @@ final class AppModel {
             compass.showsAgent.toggle()
             return
         }
-        let browser = selectedID.map { workspace(for: $0).browser } ?? overviewBrowser
-        browser.isVisible.toggle()
-        if browser.isVisible && browser.tabs.isEmpty { browser.newTab() }
+        if let id = selectedID { workspace(for: id).toggle(.browser) }
+        else {
+            overviewBrowser.isVisible.toggle()
+            if overviewBrowser.isVisible && overviewBrowser.tabs.isEmpty { overviewBrowser.newTab() }
+        }
     }
 
     /// The bilingual guide bundled with the app.
@@ -803,9 +913,8 @@ final class AppModel {
         }
     }
 
-    /// Links clicked in a session's terminal open in its browser, or in the default browser. Local
-    /// Markdown and HTML files open in its browser too; other files in their default app. A session
-    /// named in the terminal opens in Shepherdr, with or without ⌘.
+    /// Local documents and media open in Files. Web and local HTML links keep
+    /// their browser tabs. A session link opens in Shepherdr, with or without ⌘.
     func openLink(_ url: URL, from id: Agent.ID, external: Bool) {
         if let session = SessionLink.session(in: url) {
             if context(for: session) != nil { open(session) }
@@ -815,7 +924,7 @@ final class AppModel {
             compass.open(url)
             return
         }
-        if external || (url.isFileURL && LocalPage(url) == nil) { NSWorkspace.shared.open(url) }
+        if external || (url.isFileURL && LocalPage(url) == nil && !SessionBrowser.belongsInFiles(url)) { NSWorkspace.shared.open(url) }
         else { workspace(for: id).browser.open(url) }
         workspace(for: id).countOpen(of: url)
     }
@@ -920,7 +1029,7 @@ final class AppModel {
     }
 
     /// The agent most sessions run, for sessions Shepherdr suggests.
-    private var usualAgentKind: String {
+    var usualAgentKind: String {
         let kinds = rankedRows.map(\.agent.kind).filter(NewSessionRequest.agentKinds.contains)
         let counts = Dictionary(kinds.map { ($0, 1) }, uniquingKeysWith: +)
         return counts.max { $0.value != $1.value ? $0.value < $1.value : $0.key > $1.key }?.key ?? "claude"
@@ -1394,7 +1503,8 @@ final class AppModel {
         let size = defaults.double(forKey: "terminalFontSize")
         let font = ConsoleFonts.font(family: defaults.string(forKey: "terminalFontFamily") ?? ConsoleFonts.defaultFamily,
                                      size: size > 0 ? size : 13, ligatures: defaults.bool(forKey: ConsoleFonts.ligaturesKey))
-        let holder = TerminalHolder(store: TerminalStore(target: context.target, mode: mode), palette: Theme.terminal, font: font)
+        let holder = TerminalHolder(store: TerminalStore(target: context.target, mode: mode, client: terminalClient),
+                                    palette: Theme.terminal, font: font)
         let paneID = context.paneID
         holder.store.onGone = { [weak self] in self?.paneEnded(id, paneID: paneID) }
         terminals[id] = holder
@@ -1473,6 +1583,7 @@ final class AppModel {
     /// load again when shown. What is on screen, Compass's and the sessions that need you stay.
     /// Terminals of sessions Herdr no longer shows go at once.
     func trimCaches(now: Date = Date()) {
+        if memoryPressure != .normal { mediaSessions.trim() }
         func score(_ place: CachePlace) -> Double { interest[place]?.score(at: now) ?? 0 }
         var kept = Set(cluster.agents.filter { !$0.isStale && $0.agent.state == .blocked }.map(\.id))
         if let id = compass.terminal { kept.insert(id) }
@@ -1487,7 +1598,9 @@ final class AppModel {
             terminals.removeValue(forKey: id)?.close()
         }
 
-        let browsers = workspaces.map { ($0.value.browser, CachePlace.session($0.key)) }
+        let browsers = workspaces.flatMap { id, workspace in
+            [(workspace.browser, CachePlace.session(id)), (workspace.files, CachePlace.session(id))]
+        }
             + [(overviewBrowser, .overview), (compass.browser, .compass)]
         let tabs = browsers.flatMap { browser, place in browser.tabs.map { ($0, score(place)) } }
         let pageItems = tabs.map { tab, interest in
@@ -1550,6 +1663,18 @@ final class AppModel {
 
     func startNewSession() {
         newSession = NewSessionDraft()
+    }
+
+    var canStartMediaSession: Bool {
+        guard let studio = slopcoreStudio else { return false }
+        return studio.busy == nil && studio.noteDraft == nil && !studio.requestedStoryboard &&
+            onlineMachines.contains { $0.id == Machine.local.id }
+    }
+
+    func startMediaSession() {
+        guard canStartMediaSession, let root = slopcoreStudio?.root else { return }
+        newSession = NewSessionDraft(directory: root.path, machineID: Machine.local.id,
+                                     agentKind: mediaAgentKind, mediaRoot: root)
     }
 
     /// A new session that joins this group.
@@ -1627,21 +1752,36 @@ final class AppModel {
             if let placement, !created.isExisting { order.insert(id, placement, projects: gatheredProjects) }
             collectResources(pins.compactMap(SessionResource.init(url:)), for: id)
             if let prompt { courier.queuePrompt(prompt, for: id, name: request.name) }
+            let mediaRoot = newSession?.mediaRoot
             newSession = nil
-            if let from { compass.started(id, named: request.name, for: from) } else { open(id) }
+            if let from { compass.started(id, named: request.name, for: from) }
+            else if let mediaRoot, slopcoreStudio?.root == mediaRoot, machineID == Machine.local.id,
+                    request.agentKind != nil, request.worktree == nil,
+                    MediaFiles.canonicalRoot(URL(fileURLWithPath: request.directory, isDirectory: true)) == mediaRoot {
+                openStoryboardSession(created, root: mediaRoot)
+            } else { open(id) }
             return nil
         } catch {
             return Self.failure(error)
         }
     }
 
+    func confirmClosingDocuments() -> Bool {
+        let browsers = workspaces.values.flatMap { [$0.browser, $0.files] } + [overviewBrowser, compass.browser]
+        return browsers.allSatisfy { browser in browser.tabs.allSatisfy { $0.document?.confirmClose() != false } }
+    }
+
     /// Lets go of everything Shepherdr kept for a session that closed.
     func forgetSession(_ id: Agent.ID) {
+        mediaSessions.disable(id)
         abandonDictation(for: id)
         drafts[id] = nil
         sessionNotices[id] = nil
         focusedPanes[id] = nil
-        workspaces.removeValue(forKey: id)?.browser.closeAll()
+        if let removed = workspaces.removeValue(forKey: id) {
+            removed.browser.closeAll(keepingDraftsIn: overviewBrowser)
+            removed.files.closeAll(keepingDraftsIn: overviewBrowser)
+        }
         sessionStates.forget(id)
         relations.forget(id)
     }
@@ -1693,7 +1833,8 @@ final class AppModel {
 
     /// Whether ⌘D can split the pane you work in: in Agents, on a machine that answers.
     var canSplit: Bool {
-        guard mode == .agents, let id = selectedID, let context = context(for: focusedPane(in: id)) else { return false }
+        guard mode == .agents, !showsStoryboard, let id = selectedID,
+              let context = context(for: focusedPane(in: id)) else { return false }
         return context.canConnect && !context.isStale
     }
 
@@ -1760,7 +1901,7 @@ final class AppModel {
 
     var canToggleLive: Bool {
         guard let terminal = activeTerminal, terminal.status != .connecting else { return false }
-        return selectedID.flatMap(context(for:))?.canConnect == true
+        return focusedID.flatMap(context(for:))?.canConnect == true
     }
 
     func toggleLive() {
@@ -1955,9 +2096,12 @@ final class AppModel {
 
     // MARK: Quick switcher
 
-    /// Where you are: Compass, or the session open in Agents.
+    /// Both views of a session count as the same visit.
     private var currentPlace: VisitStore.Place? {
-        mode == .compass ? .compass : selectedID.map(VisitStore.Place.session)
+        switch mode {
+        case .agents: selectedID.map(VisitStore.Place.session)
+        case .compass: .compass
+        }
     }
 
     private func noteVisit() {
@@ -1971,12 +2115,17 @@ final class AppModel {
     func switchTargets(matching query: String) -> [SwitchTarget] {
         let (words, machine) = SessionSearch.terms(of: query)
         func onMachine(_ name: String) -> Bool { machine.map { name.localizedStandardContains($0) } ?? true }
+        func matchesStoryboard(_ word: String, _ row: AgentRow) -> Bool {
+            let prefix = word.lowercased()
+            return prefix.hasPrefix("slop") && "slopcore".hasPrefix(prefix) && mediaSessions.hasStoryboard(row)
+        }
         var targets: [SwitchTarget] = []
         if machine == nil, words.allSatisfy({ "compass".localizedStandardContains($0) }) { targets.append(.compass) }
         // A session matches by its own names, or by the pull requests and issues it links to.
         targets += rankedRows.filter { row in
             onMachine(row.machineName) && words.allSatisfy { word in
-                row.matches(word) || resources(for: row.id).contains { SessionSearch.matches($0, word: word) }
+                row.matches(word) || matchesStoryboard(word, row)
+                    || resources(for: row.id).contains { SessionSearch.matches($0, word: word) }
                     || sessionRepositories[row.id]?.id.localizedStandardContains(word) == true
             }
         }.map(SwitchTarget.session)

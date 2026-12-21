@@ -3,6 +3,10 @@ import SwiftUI
 import ShepherdrCore
 import ShepherdrDictation
 
+enum AppMode: String {
+    case agents, compass
+}
+
 /// Sidebar queue on the left, the selected session's live terminal in the work area.
 struct MainView: View {
     @Bindable var model: AppModel
@@ -32,7 +36,10 @@ struct MainView: View {
         HSplitView {
             VStack(spacing: 0) {
                 Group {
-                    if model.mode == .compass { CompassSidebar(model: model, compass: model.compass) } else { SessionSidebar(model: model) }
+                    switch model.mode {
+                    case .agents: SessionSidebar(model: model)
+                    case .compass: CompassSidebar(model: model, compass: model.compass)
+                    }
                 }
                 .frame(maxHeight: .infinity)
                 HerdrUpdateBanner(model: model)
@@ -41,7 +48,10 @@ struct MainView: View {
             .background(Theme.panel)
             .frame(minWidth: 250, idealWidth: 280, maxWidth: 340)
             Group {
-                if model.mode == .compass { CompassWorkArea(model: model, compass: model.compass) } else { workArea }
+                switch model.mode {
+                case .agents: workArea
+                case .compass: CompassWorkArea(model: model, compass: model.compass)
+                }
             }
             .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
         }
@@ -64,6 +74,7 @@ struct MainView: View {
         }
         .task { await model.watchBackgroundWork() }
         .task { await model.watchCaches() }
+        .task(id: model.localStoryboardPaths) { await model.watchStoryboards() }
         // What profiles removed while their pages were still around left behind.
         .task { await BrowserStores.deleteOrphans(of: model.browserProfiles) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -82,6 +93,7 @@ struct MainView: View {
         .onChange(of: cluster.lastRefresh, initial: true) {
             model.carryOverSessions()
             model.restoreSelection()
+            model.refreshStoryboardSessions()
             model.keepHolds()
             model.learnRepositories()
             model.courier.observe()
@@ -97,6 +109,9 @@ struct MainView: View {
 
     private func dialogs(on view: some View) -> some View {
         view
+        .sheet(item: Binding { model.mediaSessions.preparation } set: { model.mediaSessions.preparation = $0 }) { item in
+            StoryboardSetup(model: model, opening: item, studio: item.studio)
+        }
         .alert("Rename Session", isPresented: Binding { model.renaming != nil } set: { if !$0 { model.renaming = nil } }) {
             TextField("Name", text: Binding { model.renaming?.name ?? "" } set: { model.renaming?.name = $0 })
                 // A field of its own for each prompt: the alert otherwise reuses the last one, often

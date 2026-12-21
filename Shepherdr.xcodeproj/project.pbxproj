@@ -5,6 +5,205 @@
 	};
 	objectVersion = 56;
 	objects = {
+		A0DEDA000000000000000047 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/SessionFiles.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000048 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000047;
+		};
+		A0DEDA000000000000000045 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Tests/ShepherdrCoreTests/WritingFileTests.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000046 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000045;
+		};
+		A0DEDA000000000000000041 = {
+			isa = XCSwiftPackageProductDependency;
+			package = 582681C2EAE02B3F3D399C0C;
+			productName = ShepherdrMarkdown;
+		};
+		A0DEDA000000000000000042 = {
+			isa = PBXBuildFile;
+			productRef = A0DEDA000000000000000041;
+		};
+		A0DEDA000000000000000043 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MarkdownPane.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000044 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000043;
+		};
+		A0DEDA000000000000000027 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/SessionPanelRail.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000028 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000027;
+		};
+		A0DEDA000000000000000025 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaBoard.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000026 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000025;
+		};
+		A0DEDA000000000000000023 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaSessions.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000024 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000023;
+		};
+		A0DEDA000000000000000001 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaStudio.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000002 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000001;
+		};
+		A0DEDA000000000000000003 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaPlayback.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000004 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000003;
+		};
+		A0DEDA000000000000000005 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaSidebar.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000006 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000005;
+		};
+		A0DEDA000000000000000007 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaViewer.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000008 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000007;
+		};
+		A0DEDA000000000000000031 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaConfiguration.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000032 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000031;
+		};
+		A0DEDA000000000000000033 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaToolsSheet.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000034 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000033;
+		};
+		A0DEDA000000000000000009 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaWorkspace.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000010 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000009;
+		};
+		A0DEDA000000000000000011 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaInspector.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000012 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000011;
+		};
+		A0DEDA000000000000000013 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Tests/ShepherdrCoreTests/MediaCatalogTests.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000014 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000013;
+		};
+		A0DEDA000000000000000015 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Tests/ShepherdrCoreTests/MediaPreviewTests.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000016 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000015;
+		};
+		A0DEDA000000000000000017 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Tests/ShepherdrCoreTests/MediaSamplesTests.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000018 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000017;
+		};
+		A0DEDA000000000000000019 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Tests/ShepherdrCoreTests/MediaProjectTests.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000020 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000019;
+		};
+		A0DEDA000000000000000021 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "Tests/ShepherdrCoreTests/MediaRecipientTests.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA000000000000000022 = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000021;
+		};
 		A0C0A1000000000000000001 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -452,6 +651,19 @@
 				A0C0A1000000000000000002,
 				A0C0A1000000000000000004,
 				A0C0A1000000000000000006,
+				A0DEDA000000000000000024,
+				A0DEDA000000000000000028,
+				A0DEDA000000000000000044,
+				A0DEDA000000000000000048,
+				A0DEDA000000000000000026,
+				A0DEDA000000000000000002,
+				A0DEDA000000000000000004,
+				A0DEDA000000000000000006,
+				A0DEDA000000000000000008,
+				A0DEDA000000000000000032,
+				A0DEDA000000000000000034,
+				A0DEDA000000000000000010,
+				A0DEDA000000000000000012,
 				A0D0A1000000000000000002,
 				A0E0A1000000000000000002,
 				A0F1A1000000000000000002,
@@ -485,6 +697,12 @@
 			buildActionMask = 2147483647;
 			files = (
 				A03001000000000000000002,
+				A0DEDA000000000000000014,
+				A0DEDA000000000000000046,
+				A0DEDA000000000000000016,
+				A0DEDA000000000000000018,
+				A0DEDA000000000000000020,
+				A0DEDA000000000000000022,
 				A02D01000000000000000004,
 				A0D1E1000000000000000006,
 				"EB175CD0A8510FB7C3C21F5F",
@@ -500,6 +718,7 @@
 			files = (
 				A06B01000000000000000004,
 				A02D01000000000000000002,
+				A0DEDA000000000000000042,
 				"8BC5FA1B3F30BDC4F50E4F0E",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -680,6 +899,7 @@
 			name = "Shepherdr";
 			packageProductDependencies = (
 				A02D01000000000000000001,
+				A0DEDA000000000000000041,
 				A06B01000000000000000003,
 				"94A0426E8D3203DA5468CCF0",
 			);
@@ -723,6 +943,19 @@
 				A0C0A1000000000000000001,
 				A0C0A1000000000000000003,
 				A0C0A1000000000000000005,
+				A0DEDA000000000000000023,
+				A0DEDA000000000000000027,
+				A0DEDA000000000000000043,
+				A0DEDA000000000000000047,
+				A0DEDA000000000000000025,
+				A0DEDA000000000000000001,
+				A0DEDA000000000000000003,
+				A0DEDA000000000000000005,
+				A0DEDA000000000000000007,
+				A0DEDA000000000000000031,
+				A0DEDA000000000000000033,
+				A0DEDA000000000000000009,
+				A0DEDA000000000000000011,
 				A0D0A1000000000000000001,
 				A0E0A1000000000000000001,
 				A0F1A1000000000000000001,
@@ -749,6 +982,12 @@
 			isa = "PBXGroup";
 			children = (
 				A03001000000000000000001,
+				A0DEDA000000000000000013,
+				A0DEDA000000000000000045,
+				A0DEDA000000000000000015,
+				A0DEDA000000000000000017,
+				A0DEDA000000000000000019,
+				A0DEDA000000000000000021,
 				A02D01000000000000000003,
 				A0D1E1000000000000000005,
 				"217543D048FED9A9481A0B81",

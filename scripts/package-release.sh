@@ -108,8 +108,8 @@ cp Sources/ShepherdrTerminalUI/Resources/SwiftTerm-LICENSE "$app/Contents/Resour
 cp Sources/ShepherdrTerminalUI/Resources/Fonts/FiraCode-OFL.txt "$app/Contents/Resources/FiraCode-OFL.txt"
 # FluidAudio (dictation) is Apache-2.0; its license travels with the binary.
 cp Sources/ShepherdrDictation/Resources/FluidAudio-LICENSE "$app/Contents/Resources/FluidAudio-LICENSE"
-# marked (Markdown rendering) is MIT.
-cp Sources/ShepherdrCore/Resources/Markdown/marked-LICENSE "$app/Contents/Resources/marked-LICENSE"
+# SwiftMarkdownEngine (native Markdown editing) is Apache-2.0.
+cp Sources/ShepherdrMarkdown/Resources/MarkdownEngine-LICENSE "$app/Contents/Resources/MarkdownEngine-LICENSE"
 # The entitlement lets the hardened runtime open the microphone for dictation.
 if [[ -n "$identity" ]]; then
     # Notarization requires the hardened runtime and a secure timestamp.
@@ -147,6 +147,11 @@ ditto -x -k "$work_dir/$asset.zip" "$work_dir/unpacked"
 codesign --verify --deep --strict --verbose=2 "$work_dir/unpacked/Shepherdr.app"
 cmp "$binary" "$work_dir/unpacked/Shepherdr.app/Contents/MacOS/Shepherdr"
 cmp Sources/ShepherdrTerminalUI/Resources/SwiftTerm-LICENSE "$work_dir/unpacked/Shepherdr.app/Contents/Resources/SwiftTerm-LICENSE"
+cmp Sources/ShepherdrMarkdown/Resources/MarkdownEngine-LICENSE "$work_dir/unpacked/Shepherdr.app/Contents/Resources/MarkdownEngine-LICENSE"
+# The native code editor depends on the package's offline tokenizer and BSD notice.
+highlight="$work_dir/unpacked/Shepherdr.app/Contents/Resources/MarkdownEngine_MarkdownEngineCodeBlocks.bundle/Contents/Resources"
+test -s "$highlight/highlight.min.js"
+test -s "$highlight/highlight.js-LICENSE.txt"
 if [[ -n "$identity" ]]; then
     stapler validate "$work_dir/unpacked/Shepherdr.app"
 fi

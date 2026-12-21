@@ -1,0 +1,1037 @@
+import AVFoundation
+import AudioToolbox
+import Foundation
+@testable import ShepherdrCore
+import Testing
+@testable import ShepherdrApp
+
+private actor StudioClient: HerdrClient {
+    let root: URL
+    var prompts = [String]()
+    var state: AgentState = .idle
+    var failAfterAccepting = false
+    func configure(_ state: AgentState, fail: Bool = false) {
+        self.state = state
+        failAfterAccepting = fail
+    }
+    init(_ root: URL) { self.root = root }
+    func machines() async throws -> [Machine] { [] }
+    func snapshot(for machine: Machine) async throws -> MachineSnapshot {
+        let agent = Agent(id: .init(machineID: machine.id, terminalID: "term-local"), name: "color",
+                          kind: "codex", state: state, reportedState: state.rawValue, workspaceID: "test",
+                          workspaceName: "Film", tabID: "tab", tabName: "Color", paneID: "test:p1",
+                          directory: root.path, project: nil, summary: nil, isLaunchPending: false)
+        return MachineSnapshot(version: "test", protocolVersion: 22, workspaces: [], agents: [agent])
+    }
+    func prompt(paneID: String, text: String, on machine: Machine) async throws {
+        prompts.append("\(machine.id)/\(paneID) \(text)")
+        if failAfterAccepting { throw MediaProblem("Transport failed") }
+    }
+}
+
+@MainActor
+struct MediaStudioTests {
+    private func folder() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return MediaFiles.canonicalRoot(root)
+    }
+
+    private func wait(until finished: () -> Bool) async throws {
+        let limit = ContinuousClock.now.advanced(by: .seconds(10))
+        while !finished() {
+            guard ContinuousClock.now < limit else { throw MediaProblem("Timed out waiting for an editor operation.") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    private func movie(_ name: String, in root: URL) async throws {
+        let shot = MediaShot(id: name, title: name, duration: MediaTime(seconds: 2))
+        let draft = try await MediaPreview.build(root: root, shots: [shot], soundtrack: nil)
+        try await draft.export(to: root.appendingPathComponent(name))
+    }
+
+    private func writeSilence(in root: URL) throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 48_000))
+        buffer.frameLength = 48_000
+        let samples = try #require(buffer.floatChannelData)
+        samples[0].initialize(repeating: 0, count: 48_000)
+        try AVAudioFile(forWriting: root.appendingPathComponent("song.wav"), settings: format.settings).write(from: buffer)
+    }
+
+    @Test func startsEmptyWithoutAPlayerOrAnAgent() {
+        let studio = MediaStudio()
+        #expect(studio.root == nil)
+        #expect(studio.playback.player == nil)
+        #expect(studio.recipient == nil)
+    }
+}
+
+extension MediaStudioTests {
+    @Test func reviewToProposalToSelectedCutWithARealDecoderAndMockRecipient() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("original.mp4", in: root)
+        let repo = MediaRepository(root: root), client = StudioClient(root)
+        let cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let row = try #require(cluster.agents.first)
+        let target = try #require(MediaRecipient(row, root: root))
+        let a = MediaTake(path: "original.mp4", inPoint: MediaTime(seconds: 0.4),
+                          sha256: try await MediaFiles.digest(root.appendingPathComponent("original.mp4")))
+        let shot = MediaShot(id: "S4", title: "Flight", duration: MediaTime(seconds: 1), takes: [a], selectedID: a.id)
+        let original = MediaProject(shots: [shot])
+        let first = try await repo.save(original, replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root, from: row)
+        try await wait { studio.busy == nil && !viewer.seeking }
+        #expect(studio.surface == .storyboard && viewer.a == nil)
+        #expect(studio.recipient == target)
+        studio.select(shot)
+        try await wait { !viewer.seeking }
+        #expect(studio.problem == nil)
+        #expect(try await repo.read()?.revision == first)
+        #expect(viewer.current.cmTime == a.inPoint.cmTime)
+        studio.showCut(at: MediaTime(seconds: 0.2))
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.canInspectCut)
+        studio.showSource()
+        try await wait { !viewer.seeking }
+        #expect(viewer.current.cmTime == CMTime(value: 3, timescale: 5))
+        viewer.region = MediaRegion(from: CGPoint(x: 35, y: 170), to: CGPoint(x: 63, y: 222),
+                                    in: CGRect(x: 0, y: 0, width: 640, height: 360), width: 1280, height: 720)
+        studio.composeNote()
+        let draft = try #require(studio.noteDraft)
+        studio.submit(draft, text: "Adjust just this edge", includeFrame: true, to: target, through: cluster)
+        try await wait { studio.busy == nil }
+        #expect(studio.problem == nil)
+        let note = try #require(try await repo.read()?.project.reviews.first)
+        #expect(note.region?.x == 70)
+        #expect(note.cutTime?.cmTime == CMTime(value: 1, timescale: 5))
+        #expect(note.cutID == original.cut.id)
+        #expect(note.source?.sha256 != nil && note.frameSHA256 != nil)
+        let sent = await client.prompts
+        #expect(sent.count == 1)
+        #expect(sent.first?.contains("local/test:p1") == true)
+        #expect(sent.first?.contains(note.id) == true)
+        #expect(sent.first?.contains("Adjust just this edge") == true)
+        #expect(studio.reviewCues.map(\.time) == [note.time])
+        studio.showCut()
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(studio.reviewCues.first?.id == note.id)
+        #expect(studio.reviewCues.first?.time == note.cutTime)
+        studio.resolve(note)
+        #expect(studio.reviewCues.isEmpty)
+        let resolved = try #require(studio.project.reviews.first)
+        studio.resolve(resolved)
+        #expect(studio.reviewCues.count == 1)
+
+        // Simulate an existing agent writing files in its own checkout. No GUI or SDK needed.
+        try await movie("fix.mp4", in: root)
+        let digest = try await MediaFiles.digest(root.appendingPathComponent("fix.mp4"))
+        let response = MediaPresentation(projectID: original.id, reviewID: note.id, shotID: nil, message: "Extra lead-in",
+                                         path: "fix.mp4", sha256: digest, time: MediaTime(seconds: 0.8))
+        let inbox = root.appendingPathComponent("storyboard/inbox")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        try JSONEncoder().encode(response).write(to: inbox.appendingPathComponent("proposed.json"))
+        studio.refresh()
+        try await wait { studio.busy == nil && !viewer.seeking }
+        let proposal = try #require(studio.inbox?.proposals.first)
+        studio.present(proposal)
+        try await wait { !viewer.seeking && viewer.b?.frame != nil }
+        #expect(viewer.b?.frame?.time.cmTime == CMTime(value: 4, timescale: 5))
+        studio.linkReply(proposal)
+        try await wait { studio.busy == nil }
+        #expect(studio.project.cut == original.cut)
+        #expect(studio.review?.replies == [proposal])
+        #expect(studio.inbox?.proposals.isEmpty == true)
+        let replacement = try #require(viewer.b)
+        studio.use(replacement, as: .select)
+        try await wait { studio.busy == nil && !viewer.seeking }
+        #expect(studio.shot?.selected?.sha256 == digest)
+        #expect(studio.shot?.selected?.inPoint.cmTime == CMTime(value: 3, timescale: 5))
+        #expect(studio.project.reviews.first?.resolved == nil)
+        #expect(studio.project.reviews.first?.source?.path == "original.mp4")
+        studio.showCut(at: .zero)
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.built == studio.project.cut)
+        #expect(viewer.preview?.warnings.isEmpty == true)
+        #expect(studio.reviewCues.isEmpty)
+        studio.resolve(note)
+        studio.save()
+        try await wait { studio.busy == nil }
+        let reloaded = try #require(try await repo.read())
+        #expect(reloaded.project.reviews.first?.resolved != nil)
+        #expect(reloaded.project.shots.first?.selected?.sha256 == digest)
+        #expect(await client.prompts.count == 1)
+
+        // After the original disappears the saved frame is evidence, never a new take.
+        try FileManager.default.removeItem(at: root.appendingPathComponent("original.mp4"))
+        studio.present(proposal)
+        try await wait { !viewer.seeking && viewer.a?.error != nil }
+        studio.showEvidence(note)
+        try await wait { !viewer.seeking && viewer.b?.frame != nil }
+        #expect(viewer.a?.frame != nil && viewer.a?.isEvidence == true)
+        #expect(viewer.region == note.region)
+        #expect(viewer.b?.frame?.time.cmTime == CMTime(value: 4, timescale: 5))
+        #expect(!viewer.canReview)
+        studio.refresh()
+        try await wait { studio.busy == nil && !viewer.seeking && viewer.b?.frame != nil }
+        #expect(viewer.a?.error == nil && viewer.region == note.region)
+        #expect(viewer.b?.frame?.time.cmTime == CMTime(value: 4, timescale: 5))
+        let current = try #require(studio.review)
+        studio.sendExisting(current)
+        let again = try #require(studio.noteDraft)
+        studio.submit(again, text: current.text, includeFrame: false, to: target, through: cluster)
+        try await wait { studio.busy == nil }
+        #expect(studio.problem?.contains("Not sent") == true)
+        #expect(studio.stagedReviews.isEmpty) // Resolved notes stay out of future drafts.
+        #expect(await client.prompts.count == 1)
+        #expect(try await repo.read()?.revision == reloaded.revision)
+        let evidence = try #require(note.framePath)
+        try Data("changed".utf8).write(to: root.appendingPathComponent(evidence))
+        studio.refresh()
+        try await wait { studio.busy == nil && !viewer.seeking }
+        #expect(viewer.a?.error != nil && viewer.a?.frame == nil)
+    }
+
+    @Test func comparisonNeverOffersTheLastFrameWhileSeekingANewPair() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("one.mp4", in: root)
+        let viewer = MediaPlayback()
+        defer { viewer.reset() }
+        let a = MediaTake(path: "one.mp4", inPoint: MediaTime(seconds: 0.4))
+        let b = MediaTake(path: "one.mp4", inPoint: MediaTime(seconds: 0.2))
+        viewer.open(a, in: root, at: MediaTime(seconds: 0.605))
+        viewer.compare(b, in: root)
+        try await wait { !viewer.seeking && viewer.b?.frame != nil }
+        #expect(viewer.b?.frame?.time.cmTime == CMTime(value: 2, timescale: 5))
+        for i in [3, 10, 4, 8, 2, 6] {
+            viewer.seek(MediaTime(seconds: Double(i) / 10 + 0.01))
+            #expect(viewer.b?.frame == nil && !viewer.canReview)
+            try await wait { !viewer.seeking && viewer.b?.frame != nil }
+            #expect(viewer.b?.frame?.time.cmTime == CMTime(value: Int64(i - 2), timescale: 10))
+        }
+        viewer.seek(.zero)
+        try await wait { !viewer.seeking }
+        #expect(viewer.unmatched && viewer.b?.frame == nil)
+    }
+
+    @Test func marksWaitForAPausedDecodedSampleAndSurviveReopen() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("one.mp4", in: root)
+        let studio = MediaStudio(), player = studio.playback
+        defer { player.reset() }
+        let cluster = ClusterStore(client: StudioClient(root))
+        await cluster.refresh()
+        studio.open(root.appendingPathComponent("one.mp4"), from: cluster.agents.first)
+        try await wait { studio.busy == nil && !player.seeking }
+        player.seek(MediaTime(seconds: 0.155))
+        player.markIn()
+        #expect(player.start == nil)
+        try await wait { !player.seeking }
+        player.markIn()
+        let start = try #require(player.start)
+        #expect(start.cmTime == CMTime(value: 4, timescale: 30))
+        player.seek(MediaTime(seconds: 0.676))
+        try await wait { !player.seeking }
+        player.markOut()
+        try await wait { !player.seeking }
+        studio.composeNote()
+        let draft = try #require(studio.noteDraft)
+        studio.submit(draft, text: "Check sync", includeFrame: false, to: studio.recipient, through: cluster)
+        try await wait { studio.busy == nil }
+        let review = try #require(studio.project.reviews.first)
+        #expect(studio.reviewCues.map(\.time) == [review.time])
+        studio.showReview(review)
+        try await wait { !player.seeking }
+        #expect(player.a?.error == nil)
+        #expect(player.current == start && player.end == review.end)
+        let source = try #require(player.a)
+        studio.use(source, as: .append)
+        try await wait { studio.busy == nil && !player.seeking }
+        #expect(studio.shot?.selected?.inPoint == start)
+        #expect(studio.shot?.duration.cmTime == CMTime(value: 16, timescale: 30))
+        studio.use(source, as: .alternative)
+        try await wait { studio.busy == nil }
+        #expect(studio.shot?.selected?.inPoint == start)
+    }
+
+    @Test func undoRedoSplitAndReorderKeepTheTotalDurationAndSourceFiles() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = MediaStudio(), player = studio.playback
+        defer { player.reset() }
+        studio.open(root)
+        try await wait { studio.busy == nil }
+        studio.editShot(MediaShot(title: "One"))
+        studio.editShot(MediaShot(title: "Two"))
+        let id = try #require(studio.shotID)
+        studio.move(id, to: 0)
+        #expect(studio.project.shots.first?.title == "Two")
+        studio.undo()
+        #expect(studio.project.shots.first?.title == "One")
+        studio.redo()
+        #expect(studio.project.shots.first?.title == "Two")
+        studio.showCut(at: MediaTime(seconds: 2))
+        try await wait { !player.building && !player.seeking }
+        studio.splitHere()
+        #expect(studio.project.shots.count == 3)
+        #expect(studio.timeline.duration.seconds == 8)
+        studio.undo()
+        #expect(studio.project.shots.count == 2)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
+    }
+
+    @Test func oneActionReviewsThePictureOrTheSoundtrackOnItsOwnClock() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("clip.mp4", in: root)
+        try writeSilence(in: root)
+        let take = MediaTake(path: "clip.mp4", inPoint: MediaTime(seconds: 0.4))
+        let shot = MediaShot(title: "Flight", duration: MediaTime(seconds: 1), takes: [take], selectedID: take.id)
+        let music = MediaTake(path: "song.wav", inPoint: MediaTime(seconds: 0.25))
+        let project = MediaProject(shots: [shot], soundtrack: music)
+        let repo = MediaRepository(root: root)
+        let before = try await repo.save(project, replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        try await wait { studio.busy == nil && !viewer.seeking }
+        studio.showCut(at: MediaTime(seconds: 0.2))
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(studio.hasMusicHere && studio.hasPictureHere)
+        let preview = try #require(viewer.preview)
+        // A seek can finish before AVFoundation has selected tracks. Only check
+        // isEnabled on a ready item while it is actually attached to a player.
+        try await wait { preview.item.status != .unknown }
+        #expect(preview.item.status == .readyToPlay)
+        #expect(preview.item.tracks.contains { $0.assetTrack?.mediaType == .audio && $0.isEnabled })
+        viewer.toggleSound()
+        try await wait { !viewer.seeking }
+        #expect(viewer.current.cmTime == CMTime(value: 6, timescale: 30))
+        let silent = try #require(viewer.player?.currentItem)
+        #expect(try await silent.asset.loadTracks(withMediaType: .audio).isEmpty)
+        viewer.player?.isMuted = true
+        viewer.toggle()
+        try await wait { viewer.playing && viewer.current.seconds >= 0.32 }
+        #expect(viewer.pictureOnly)
+        #expect(try await preview.item.asset.loadTracks(withMediaType: .audio).count == 1)
+        viewer.pause()
+        try await wait { !viewer.seeking }
+        var numbered = project
+        numbered.assignSceneNumbers()
+        #expect(studio.project == numbered)
+        let export = root.appendingPathComponent("with-sound.mp4")
+        try await preview.export(to: export)
+        #expect(try await AVURLAsset(url: export).loadTracks(withMediaType: .audio).count == 1)
+        viewer.toggleSound()
+        try await wait { !viewer.seeking }
+        let restored = try #require(viewer.player?.currentItem)
+        try await wait { restored.status != .unknown }
+        #expect(restored.status == .readyToPlay)
+        #expect(restored.tracks.contains { $0.assetTrack?.mediaType == .audio && $0.isEnabled })
+        viewer.seek(MediaTime(seconds: 0.2))
+        try await wait { !viewer.seeking }
+        studio.reviewHere()
+        try await wait { studio.busy == nil && !viewer.seeking }
+        #expect(viewer.isCut && studio.surface == .finalCut)
+        let frame = try #require(studio.noteDraft)
+        #expect(frame.at.cmTime == CMTime(value: 3, timescale: 5))
+        #expect(frame.frame?.time == frame.at && frame.shotID == shot.id)
+        studio.noteDraft = nil
+        studio.showCut()
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.current.cmTime == CMTime(value: 1, timescale: 5))
+        studio.showSource(soundtrack: true, review: true)
+        try await wait { studio.busy == nil && !viewer.seeking }
+        let audio = try #require(studio.noteDraft)
+        #expect(audio.source?.take == music && audio.shotID == nil)
+        #expect(audio.at == MediaTime(value: 21_600, timescale: 48_000))
+        #expect(audio.cutTime == frame.cutTime && audio.cutID == frame.cutID)
+        // An older sheet must never submit a new review on behalf of the current selection.
+        studio.submit(frame, text: "Wrong target", includeFrame: true, to: nil, through: ClusterStore(client: StudioClient(root)))
+        #expect(studio.problem != nil && studio.noteDraft?.id == audio.id)
+        #expect(try await repo.read()?.revision == before)
+        studio.noteDraft = nil
+        #expect(viewer.isCut)
+        studio.showSource(soundtrack: true)
+        try await wait { !viewer.seeking }
+        viewer.seek(MediaTime(seconds: 0.6))
+        try await wait { !viewer.seeking }
+        studio.refresh()
+        try await wait { studio.busy == nil && !viewer.seeking }
+        studio.composeNote()
+        let moved = try #require(studio.noteDraft)
+        #expect(moved.cutTime == nil && moved.cutID == nil)
+        studio.noteDraft = nil
+        studio.showCut(at: MediaTime(seconds: 0.9))
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(studio.hasPictureHere && !studio.hasMusicHere)
+        studio.showSource()
+        try await wait { !viewer.seeking }
+        let url = root.appendingPathComponent("clip.mp4")
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        viewer.seek(.zero)
+        try await wait { !viewer.seeking }
+        #expect(viewer.a?.error != nil && !viewer.canMark)
+    }
+
+    @Test func reviewWhilePlayingFreezesTheSceneWithoutLeavingTheRender() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("clip.mp4", in: root)
+        let take = MediaTake(path: "clip.mp4")
+        let scene = MediaShot(number: "s01", title: "Flight", duration: MediaTime(seconds: 1.8), takes: [take], selectedID: take.id)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        try await wait { studio.busy == nil }
+        studio.editShot(scene)
+        studio.showScene(scene)
+        try await wait { !viewer.building && !viewer.seeking }
+        viewer.toggle()
+        try await wait { viewer.playing && viewer.current.seconds >= 0.1 }
+        studio.reviewHere()
+        try await wait { studio.noteDraft != nil }
+        let draft = try #require(studio.noteDraft)
+        #expect(!viewer.playing && viewer.isCut && !viewer.seeking)
+        #expect(draft.sceneTime == viewer.current && draft.cutTime?.cmTime == viewer.current.cmTime)
+        #expect(draft.frame?.time == draft.at && draft.at.seconds > 0)
+    }
+
+    @Test func busyFeedbackWaitsForTheLinkedAgentAndNeverRetriesAnUncertainPrompt() async throws {
+        for scenario in ["delivered", "unconfirmed", "cancelled", "changed"] {
+            let root = try folder()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let client = StudioClient(root), cluster = ClusterStore(client: client)
+            await client.configure(.working)
+            await cluster.refresh()
+            let row = try #require(cluster.agents.first)
+            let studio = MediaStudio(), viewer = studio.playback
+            defer { viewer.reset() }
+            studio.open(root, from: row)
+            try await wait { studio.busy == nil }
+            studio.editShot(MediaShot(number: "s01", title: "Future scene"))
+            let scene = try #require(studio.shot)
+            studio.showScene(scene)
+            try await wait { !viewer.building && !viewer.seeking }
+            studio.reviewHere()
+            let draft = try #require(studio.noteDraft)
+            studio.submit(draft, text: "Wait for the signal", includeFrame: false, to: studio.recipient, through: cluster)
+            try await wait { studio.busy == nil }
+            #expect(studio.pendingReviews.count == 1 && studio.noteDraft == nil)
+            #expect(await client.prompts.isEmpty)
+            let saved = try #require(try await MediaRepository(root: root).read()?.project.reviews.first)
+            #expect(saved.id == studio.pendingReviews.first?.id)
+            studio.sendExisting(saved)
+            #expect(studio.noteDraft == nil)
+            if scenario == "cancelled" { studio.cancelPendingReviews() }
+            if scenario == "changed" { studio.recipient = nil }
+            await client.configure(.idle, fail: scenario == "unconfirmed")
+            await cluster.refresh()
+            studio.deliverPending(through: cluster)
+            studio.deliverPending(through: cluster)
+            try await wait { studio.busy == nil }
+            #expect(studio.pendingReviews.isEmpty)
+            if scenario == "unconfirmed" {
+                #expect(studio.problem?.contains("Delivery unconfirmed") == true)
+                #expect(studio.stagedReviews.isEmpty)
+            }
+            studio.deliverPending(through: cluster)
+            let attempts = await client.prompts
+            #expect(attempts.count == (["cancelled", "changed"].contains(scenario) ? 0 : 1))
+            #expect(studio.project.reviews == [saved])
+        }
+    }
+
+    @Test func sceneAndFinalPreviewShareAnAnchorButKeepIndependentPlayerClocks() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("clip.mp4", in: root)
+        try writeSilence(in: root)
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let agent = try #require(cluster.agents.first)
+        let take = MediaTake(path: "clip.mp4", inPoint: MediaTime(seconds: 0.4),
+                             sha256: try await MediaFiles.digest(root.appendingPathComponent("clip.mp4")))
+        let first = MediaShot(number: "s01", title: "Signal", duration: MediaTime(seconds: 0.3))
+        let second = MediaShot(number: "S02", title: "Orbit", duration: MediaTime(seconds: 0.5),
+                               takes: [take], selectedID: take.id)
+        let music = MediaTake(path: "song.wav", inPoint: MediaTime(seconds: 0.1))
+        let board = MediaProject(shots: [first, second], soundtrack: music)
+        let repo = MediaRepository(root: root), studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        _ = try await repo.save(board, replacing: nil)
+        studio.open(root, from: agent)
+        try await wait { studio.busy == nil }
+        studio.showScene(second, at: MediaTime(seconds: 0.2))
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.duration.seconds == 0.5)
+        #expect(studio.cutPosition?.seconds == 0.5 && studio.activeSpan?.id == second.id)
+        #expect(viewer.preview?.soundtrackTime(at: viewer.current)?.seconds == 0.6)
+        studio.reviewHere()
+        try await wait { studio.busy == nil }
+        let draft = try #require(studio.noteDraft)
+        #expect(draft.at.seconds == 0.6 && draft.sceneTime?.seconds == 0.2 && draft.cutTime?.seconds == 0.5)
+        #expect(draft.shotID == second.id && draft.sceneNumber == "S02")
+        #expect(draft.view == .scene && draft.cutID == board.cut.id && viewer.isCut)
+        studio.submit(draft, text: "Wrong target", includeFrame: false, to: nil, through: cluster)
+        #expect(studio.problem != nil && studio.noteDraft?.id == draft.id)
+        #expect(try await repo.read()?.project.reviews.isEmpty == true)
+        studio.submit(draft, text: "Softer light", includeFrame: true, to: studio.recipient, through: cluster)
+        try await wait { studio.busy == nil }
+        #expect(studio.problem == nil)
+        #expect(viewer.isCut && studio.reviewCues.first?.time.seconds == 0.2)
+        let sent = try #require(await client.prompts.first)
+        #expect(sent.contains("sceneTime") && sent.contains("S02") && sent.contains("cutTime"))
+        let note = try #require(try await repo.read()?.project.reviews.first)
+        #expect(note.source?.sha256 == take.sha256 && note.frameSHA256 != nil)
+        studio.showCut(at: MediaTime(seconds: 0.5))
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(studio.surface == .finalCut && viewer.duration.seconds == 0.9)
+        #expect(studio.reviewCues.first?.time.seconds == 0.5)
+        studio.reviewHere()
+        try await wait { studio.busy == nil }
+        let global = try #require(studio.noteDraft)
+        #expect(global.view == .finalCut && global.at == draft.at && global.cutID == draft.cutID)
+        #expect(global.sceneTime?.cmTime == draft.sceneTime?.cmTime && global.shotID == draft.shotID)
+        studio.noteDraft = nil
+        viewer.seek(MediaTime(value: 25, timescale: 30))
+        try await wait { !viewer.seeking }
+        #expect(studio.activeSpan == nil && studio.hasMusicHere)
+        studio.reviewHere()
+        try await wait { studio.busy == nil }
+        let tail = try #require(studio.noteDraft)
+        #expect(tail.shotID == nil && tail.source?.take.path == "song.wav")
+        #expect(tail.cutTime?.cmTime == CMTime(value: 25, timescale: 30))
+        studio.noteDraft = nil
+        studio.showScene(first, at: MediaTime(seconds: 0.1))
+        try await wait { !viewer.building && !viewer.seeking }
+        studio.reviewHere()
+        let slate = try #require(studio.noteDraft)
+        #expect(slate.source == nil && slate.sceneNumber == "s01" && slate.cutTime?.seconds == 0.1)
+        studio.submit(slate, text: "Hold this for a beat", includeFrame: false, to: studio.recipient, through: cluster)
+        try await wait { studio.busy == nil }
+        let saved = try #require(try await repo.read()?.project.reviews.last)
+        #expect(saved.source == nil && saved.shotID == first.id && saved.cutID == board.cut.id)
+        #expect(await client.prompts.count == 2)
+        #expect(studio.reviewCues.first?.time.seconds == 0.1)
+        studio.showBoard()
+        studio.split(second, into: 3)
+        #expect(studio.project.shots.map(\.code) == ["s01", "s02a", "s02b", "s02c"])
+        #expect(studio.project.shots[2].owns(note))
+        #expect(studio.project.reviews.first == note)
+        studio.save()
+        try await wait { studio.busy == nil }
+        #expect(try await repo.read()?.project.shots[2].versions?.first?.shotID == second.id)
+        studio.showReview(note)
+        try await wait { !viewer.seeking }
+        #expect(viewer.current == note.time && viewer.a?.take.sha256 == take.sha256)
+    }
+
+    @Test func versionsSurviveSaveAndRestoreTheTrimAlongsideLinkedAssets() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ref = root.appendingPathComponent("rig.blend")
+        try Data("rig".utf8).write(to: ref)
+        try await movie("clip.mp4", in: root)
+        let take = MediaTake(path: "clip.mp4", inPoint: MediaTime(seconds: 0.4),
+                             sha256: try await MediaFiles.digest(root.appendingPathComponent("clip.mp4")))
+        var scene = MediaShot(number: "s100", title: "Rig", duration: MediaTime(seconds: 0.75),
+                              takes: [take], selectedID: take.id)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        try await wait { studio.busy == nil }
+        studio.editShot(scene)
+        studio.linkReferences([ref, ref], to: scene.id)
+        scene = try #require(studio.shot)
+        #expect(scene.assets?.map(\.path) == ["rig.blend"] && scene.versions == nil)
+        scene.duration = MediaTime(seconds: 0.5)
+        scene.takes[0].inPoint = MediaTime(seconds: 1)
+        studio.editShot(scene)
+        studio.save()
+        try await wait { studio.busy == nil }
+        studio.open(root)
+        try await wait { studio.busy == nil }
+        let current = try #require(studio.shot)
+        let older = try #require(current.versions?.first)
+        #expect(older.take == take && older.number == "s100" && older.duration.seconds == 0.75)
+        studio.showScene(current, at: MediaTime(seconds: 0.2), version: older)
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.duration.seconds == 0.75 && studio.cutPosition == nil)
+        studio.reviewHere()
+        try await wait { studio.busy == nil }
+        #expect(studio.noteDraft?.versionID == older.id && studio.noteDraft?.at.seconds == 0.6)
+        #expect(studio.noteDraft?.cutTime == nil)
+        studio.noteDraft = nil
+        studio.restoreVersion(older, in: current)
+        try await wait { studio.busy == nil && !viewer.building && !viewer.seeking }
+        #expect(studio.shot?.selected?.inPoint == take.inPoint)
+        #expect(studio.shot?.duration == older.duration && studio.shot?.versions?.count == 2)
+        #expect(studio.shot?.assets == current.assets && studio.previous == nil)
+        studio.undo()
+        #expect(studio.shot?.duration.seconds == 0.5 && studio.shot?.versions?.count == 1)
+        #expect(try String(contentsOf: ref, encoding: .utf8) == "rig")
+    }
+
+    @Test func pictureOnlyComparisonPlaysBothClipsWithoutOpeningTheirSoundTracks() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeSilence(in: root)
+        let draft = try await MediaPreview.build(root: root, shots: [], soundtrack: MediaTake(path: "song.wav"))
+        let take = MediaTake(path: "with-sound.mp4")
+        try await draft.export(to: root.appendingPathComponent(take.path))
+        let viewer = MediaPlayback()
+        defer { viewer.reset() }
+        viewer.open(take, in: root)
+        viewer.compare(take, in: root)
+        try await wait { !viewer.seeking && viewer.b?.frame != nil }
+        let a = try #require(viewer.a), b = try #require(viewer.b)
+        viewer.toggleSound()
+        viewer.toggle()
+        try await wait { viewer.playing && viewer.current.seconds >= 0.12 }
+        viewer.pause()
+        try await wait { !viewer.seeking && b.frame != nil }
+        #expect(viewer.current.cmTime == a.frame?.time.cmTime)
+        #expect(a.frame?.time == b.frame?.time)
+        for side in [a, b] {
+            let item = try #require(side.player?.currentItem)
+            #expect(try await item.asset.loadTracks(withMediaType: .audio).isEmpty)
+            try await side.prepareOutput(pictureOnly: false, muted: true)
+            let restored = try #require(side.player?.currentItem)
+            #expect(try await restored.asset.loadTracks(withMediaType: .audio).count == 1)
+        }
+    }
+
+    @Test func shotNavigationNeverFallsIntoThePreviousDraftFrame() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        try await wait { studio.busy == nil }
+        studio.editShot(MediaShot(title: "One", duration: MediaTime(seconds: 0.245)))
+        studio.editShot(MediaShot(id: "two", title: "Two", duration: MediaTime(seconds: 0.216)))
+        studio.showCut()
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.current.cmTime == CMTime(value: 8, timescale: 30))
+        #expect(studio.timeline.span(at: viewer.current)?.id == "two")
+        let span = try #require(studio.timeline.spans.last)
+        studio.goTo(span, near: span.end)
+        try await wait { !viewer.seeking }
+        #expect(viewer.current.cmTime == CMTime(value: 13, timescale: 30))
+        let small = MediaTimeline([span.shot, MediaShot(title: "Flash", duration: MediaTime(seconds: 0.001))])
+        let flash = try #require(small.spans.last)
+        #expect(MediaPreview.position(in: flash) == nil)
+    }
+
+    @Test func loopingReturnsToTheMarkedSampleAndClosingRemovesTheOldClock() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("loop.mp4", in: root)
+        let viewer = MediaPlayback()
+        defer { viewer.reset() }
+        viewer.open(MediaTake(path: "loop.mp4"), in: root, at: MediaTime(seconds: 0.4))
+        try await wait { !viewer.seeking }
+        viewer.player?.isMuted = true
+        viewer.markIn()
+        viewer.seek(MediaTime(seconds: 0.8))
+        try await wait { !viewer.seeking }
+        viewer.markOut()
+        try await wait { !viewer.seeking }
+        viewer.loop = true
+        viewer.toggle()
+        try await wait { viewer.current.seconds >= 0.65 }
+        try await wait { viewer.current.seconds < 0.55 }
+        #expect(viewer.playing && viewer.current.seconds >= 0.4)
+        let oldItem = try #require(viewer.player?.currentItem)
+        viewer.reset()
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: oldItem)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(viewer.current == .zero && viewer.player == nil && !viewer.playing && viewer.playbackIssue == nil)
+    }
+
+    @Test func theLastFrameCanBeIncludedInARangeAndPlayRestartsAfterTheEnd() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("clip.mp4", in: root)
+        let viewer = MediaPlayback()
+        defer { viewer.reset() }
+        viewer.open(MediaTake(path: "clip.mp4"), in: root, at: MediaTime(seconds: 1.8))
+        try await wait { !viewer.seeking }
+        let player = try #require(viewer.player)
+        player.isMuted = true
+        viewer.markIn()
+        viewer.markOut(atEnd: true)
+        try await wait { !viewer.seeking }
+        #expect(viewer.end == viewer.duration)
+        viewer.clearMarks()
+        viewer.toggle()
+        try await wait { !viewer.playing && !viewer.seeking }
+        #expect(viewer.current.cmTime < viewer.duration.cmTime)
+        viewer.toggle()
+        #expect(viewer.current.cmTime == .zero)
+        try await wait { viewer.current.seconds > 0.05 && viewer.playing }
+        viewer.pause()
+        try await wait { !viewer.seeking }
+        #expect(viewer.current.seconds < 1.8)
+        let item = try #require(player.currentItem)
+        let cause = NSError(domain: NSOSStatusErrorDomain, code: Int(kAudioQueueErr_CannotStart))
+        let failure = NSError(domain: AVFoundationErrorDomain, code: -11800, userInfo: [NSUnderlyingErrorKey: cause])
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                        object: item, userInfo: [AVPlayerItemFailedToPlayToEndTimeErrorKey: failure])
+        try await wait { viewer.playbackIssue != nil }
+        #expect(viewer.playbackIssue?.contains("start audio") == true)
+        viewer.toggleSound()
+        #expect(viewer.playbackIssue == nil && viewer.pictureOnly)
+    }
+}
+
+extension MediaStudioTests {
+    @Test func aPresentationHoldsOnTheOutgoingFrameUntilTheDirectorContinues() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let one = MediaShot(number: "1", title: "First", duration: MediaTime(seconds: 0.1), advance: .auto, card: "One")
+        let two = MediaShot(number: "2", title: "Second", duration: MediaTime(seconds: 0.155), card: "Two")
+        let three = MediaShot(number: "3", title: "Third", duration: MediaTime(seconds: 0.2), card: "Three")
+        let board = MediaProject(shots: [one, two, three], settings: .init(playback: .presentation))
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        _ = try await MediaRepository(root: root).save(board, replacing: nil)
+        studio.open(root)
+        await studio.waitForJob()
+        studio.showCut(at: .zero)
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.steps.count == 2 && viewer.stepIndex == 0)
+        viewer.toggle()
+        try await wait { viewer.holding && !viewer.seeking }
+        #expect(!viewer.playing && viewer.current.cmTime == CMTime(value: 7, timescale: 30))
+        #expect(studio.activeSpan?.id == two.id)
+        viewer.toggle()
+        try await wait { viewer.stepIndex == 1 && viewer.holding && !viewer.seeking }
+        #expect(studio.activeSpan?.id == three.id)
+        #expect(viewer.current.cmTime == CMTime(value: 13, timescale: 30))
+        viewer.goToStep(1, playImmediately: false)
+        try await wait { !viewer.seeking }
+        #expect(viewer.current.cmTime == CMTime(value: 8, timescale: 30))
+        let player = try #require(viewer.player)
+        #expect(abs(player.currentTime().seconds - 0.255) < 0.001)
+        viewer.goToStep(0, playImmediately: false)
+        try await wait { !viewer.seeking }
+        #expect(!viewer.playing && !viewer.holding && viewer.current.cmTime == .zero)
+        try studio.configure(.init(playback: .video), lyrics: [])
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.steps.isEmpty && studio.isDirty)
+        studio.undo()
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.steps.count == 2)
+        studio.showScene(two)
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(viewer.steps.isEmpty)
+    }
+
+    @Test func openingTheFullSourceMarksEveryUsageAndReturnsToTheIsolatedScene() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("clip.mp4", in: root)
+        let a = MediaTake(path: "clip.mp4", inPoint: MediaTime(seconds: 0.2))
+        let b = MediaTake(path: "clip.mp4", inPoint: MediaTime(seconds: 1.1))
+        let first = MediaShot(number: "A", title: "First", duration: MediaTime(seconds: 0.3), takes: [a], selectedID: a.id)
+        let second = MediaShot(number: "B", title: "Next", duration: MediaTime(seconds: 0.5), takes: [b], selectedID: b.id)
+        let board = MediaProject(shots: [first, second])
+        _ = try await MediaRepository(root: root).save(board, replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        studio.showScene(second, at: MediaTime(seconds: 0.2))
+        try await wait { !viewer.building && !viewer.seeking }
+        studio.showSource()
+        try await wait { !viewer.seeking }
+        #expect(studio.surface == .source && studio.canReturnToEdit)
+        #expect(studio.sourceUsages.map(\.start.seconds) == [0.2, 1.1])
+        #expect(studio.sourceUsages.map(\.end.seconds) == [0.5, 1.6])
+        #expect(viewer.current.seconds == 1.3 && viewer.duration.seconds == 2)
+        #expect(viewer.start == nil && viewer.end == nil)
+        viewer.seek(.zero)
+        try await wait { !viewer.seeking }
+        studio.returnToEdit()
+        try await wait { !viewer.seeking && !viewer.building }
+        #expect(studio.surface == .scene && studio.shot?.id == second.id && viewer.current.seconds == 0.2)
+        #expect(studio.cutPosition?.seconds == 0.5 && !studio.isDirty)
+    }
+
+    @Test func changingOnlyTheWordsKeepsFractionalPositionsAndIdentities() throws {
+        let line = MediaLyric(start: MediaTime(value: 1001, timescale: 24_000),
+                              duration: MediaTime(value: 789, timescale: 48_000), text: "One")
+        var row = LyricRow(line)
+        row.text = "Two"
+        let parsed = try row.parsed()
+        #expect(parsed.id == line.id && parsed.duration == line.duration && parsed.start == line.start)
+        row.until = "1001/24000"
+        #expect(throws: MediaProblem.self) { try row.parsed() }
+    }
+}
+
+extension MediaStudioTests {
+    @Test func originalFromTheAudioTailOpensTheSongAndRestoresTheMasterClock() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeSilence(in: root)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        let card = MediaShot(number: "1", title: "Short", duration: MediaTime(seconds: 0.25), card: "One")
+        let music = MediaTake(path: "song.wav", inPoint: MediaTime(seconds: 0.125))
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [card], soundtrack: music), replacing: nil)
+        studio.open(root)
+        await studio.waitForJob()
+        studio.showCut(at: MediaTime(seconds: 0.5))
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(studio.canShowOriginal && !studio.hasOriginalHere && studio.hasMusicHere && studio.activeSpan == nil)
+        studio.showSource()
+        try await wait { !viewer.seeking }
+        #expect(viewer.a?.take == music && viewer.current.seconds == 0.625)
+        studio.returnToEdit()
+        try await wait { !viewer.building && !viewer.seeking }
+        #expect(studio.surface == .finalCut && viewer.current.seconds == 0.5)
+    }
+
+    @Test func aCardAndSoundCueReviewKeepsItsComposedFrameLyricsAndOriginalSampleAfterReorder() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try writeSilence(in: root)
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let agent = try #require(cluster.agents.first)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        let sound = MediaTake(path: "song.wav", inPoint: MediaTime(seconds: 0.1))
+        let intro = MediaShot(number: "A", title: "First", notes: "PRIVATE", duration: MediaTime(seconds: 0.5), card: "One")
+        let cue = MediaShot(number: "B", title: "Bell", notes: "PRIVATE", duration: MediaTime(seconds: 0.5),
+                            takes: [sound], selectedID: sound.id, effects: [.fadeIn], card: "Two")
+        let line = MediaLyric(start: MediaTime(seconds: 0.4), duration: MediaTime(seconds: 0.4), text: "Across scenes")
+        let project = MediaProject(shots: [intro, cue], settings: .init(playback: .presentation), lyrics: [line])
+        let repo = MediaRepository(root: root)
+        _ = try await repo.save(project, replacing: nil)
+        studio.open(root, from: agent)
+        await studio.waitForJob()
+        studio.showScene(cue, at: MediaTime(seconds: 0.2))
+        try await wait { !viewer.seeking && !viewer.building }
+        #expect(viewer.built?.lyrics.first?.start.seconds == 0 && viewer.built?.lyrics.first?.duration.seconds == 0.3)
+        #expect(studio.canShowOriginal && studio.hasOriginalHere && !studio.hasPictureHere)
+        studio.reviewHere()
+        await studio.waitForJob()
+        let draft = try #require(studio.noteDraft)
+        #expect(draft.source?.kind == .audio && draft.at.seconds == 0.3 && draft.cutTime?.seconds == 0.7)
+        #expect(draft.frame?.width == 1280 && draft.overlay?.lyric == line && draft.overlay?.effects == [.fadeIn])
+        studio.submit(draft, text: "Hold this word", includeFrame: true, to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        let saved = try #require(try await repo.read()?.project.reviews.first)
+        let packet = try #require(await client.prompts.first)
+        #expect(packet.contains("composed preview") && packet.contains("Across scenes") && !packet.contains("PRIVATE"))
+        #expect(saved.overlay?.card == "Two" && saved.source?.sha256 != nil && saved.shotID == cue.id)
+        let path = try #require(saved.framePath)
+        let evidence = try Data(contentsOf: root.appendingPathComponent(path))
+        #expect(MediaFiles.hash(evidence) == saved.frameSHA256)
+        studio.showScene(intro, at: MediaTime(seconds: 0.1))
+        try await wait { !viewer.seeking && !viewer.building }
+        studio.reviewHere()
+        await studio.waitForJob()
+        let card = try #require(studio.noteDraft)
+        #expect(card.overlay?.card == "One" && card.source == nil && card.frame?.width == 1280)
+        studio.submit(card, text: "Larger type", includeFrame: true, to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        #expect(studio.project.reviews.count == 2 && studio.project.reviews.last?.frameSHA256 != nil)
+        studio.move(cue.id, to: 0)
+        try await wait { !viewer.seeking && !viewer.building }
+        #expect(studio.project.reviews.first == saved && studio.project.cut.id != saved.cutID)
+        #expect(studio.reviewCues.isEmpty)
+    }
+}
+
+extension MediaStudioTests {
+    @Test func directorStagesAcrossTabsAndDispatchesOneOrderedPromptAfterTheAgentIsReady() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await client.configure(.working)
+        await cluster.refresh()
+        let row = try #require(cluster.agents.first)
+        let repo = MediaRepository(root: root)
+        let first = MediaShot(number: "s01", title: "Opening")
+        let second = MediaShot(number: "s02", title: "Closing")
+        _ = try await repo.save(MediaProject(shots: [first, second]), replacing: nil)
+        let studio = MediaStudio(), workspace = SessionWorkspace()
+        defer { studio.playback.reset() }
+        studio.open(root, from: row)
+        await studio.waitForJob()
+        studio.navigate(to: .scenes, in: workspace)
+        try await wait { studio.playback.canInspectCut }
+        #expect(workspace.panel == .scenes && studio.shot?.id == first.id)
+        studio.reviewHere()
+        await studio.waitForJob()
+        let scene = try #require(studio.noteDraft)
+        studio.addToBatch(scene, text: "First scene feedback", includeFrame: false)
+        await studio.waitForJob()
+        #expect(studio.stagedReviews.count == 1 && studio.pendingReviews.isEmpty)
+        #expect(!studio.showsPreviewReviews)
+        workspace.show(.files)
+        studio.navigate(to: .preview, in: workspace)
+        try await wait { studio.playback.canInspectCut }
+        #expect(workspace.panel == .preview && studio.surface == .finalCut)
+        let span = try #require(studio.timeline.spans.last)
+        studio.goTo(span)
+        try await wait { studio.playback.canInspectCut && studio.activeSpan?.id == second.id }
+        studio.reviewHere()
+        await studio.waitForJob()
+        let cut = try #require(studio.noteDraft)
+        studio.addToBatch(cut, text: "Second scene from the cut", includeFrame: false)
+        await studio.waitForJob()
+        let saved = try #require(try await repo.read()?.project.reviews)
+        #expect(saved.count == 2 && studio.stagedReviews == saved)
+        #expect(saved.map(\.view) == [.scene, .finalCut])
+        #expect(saved.map(\.shotID) == [first.id, second.id])
+        #expect(studio.showsPreviewReviews && studio.surface == .finalCut)
+        studio.focusReview(saved[1])
+        #expect(studio.surface == .finalCut && studio.review?.id == saved[1].id)
+        studio.unstage(saved[1])
+        #expect(studio.stagedReviews == [saved[0]] && studio.project.reviews.count == 2)
+        studio.stage(saved[1])
+        studio.stage(saved[1])
+        #expect(studio.stagedReviews.count == 2)
+        await client.configure(.idle)
+        await cluster.refresh()
+        studio.deliverPending(through: cluster)
+        await studio.waitForJob()
+        #expect(await client.prompts.isEmpty)
+        studio.dispatchBatch(to: nil, through: cluster)
+        #expect(studio.stagedReviews == saved && studio.pendingReviews.isEmpty)
+        await client.configure(.working)
+        studio.dispatchBatch(to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        #expect(studio.pendingReviews == saved && studio.stagedReviews.isEmpty)
+        #expect(await client.prompts.isEmpty)
+        studio.stage(saved[0])
+        #expect(studio.stagedReviews.isEmpty)
+        // The next note must not leak into an already approved batch.
+        try await wait { studio.playback.canInspectCut }
+        studio.reviewHere()
+        await studio.waitForJob()
+        let extra = try #require(studio.noteDraft)
+        studio.addToBatch(extra, text: "Separate next task", includeFrame: false)
+        await studio.waitForJob()
+        #expect(studio.pendingReviews == saved && studio.stagedReviews.count == 1)
+        workspace.show(.files)
+        await client.configure(.idle)
+        await cluster.refresh()
+        studio.deliverPending(through: cluster)
+        studio.deliverPending(through: cluster)
+        await studio.waitForJob()
+        #expect(studio.problem == nil && studio.pendingReviews.isEmpty)
+        #expect(studio.stagedReviews.count == 1 && workspace.panel == .files)
+        let messages = await client.prompts
+        #expect(messages.count == 1)
+        let packet = try #require(messages.first)
+        let a = try #require(packet.range(of: saved[0].id))
+        let b = try #require(packet.range(of: saved[1].id))
+        #expect(a.lowerBound < b.lowerBound)
+        #expect(packet.contains("First scene feedback") && packet.contains("Second scene from the cut"))
+        #expect(!packet.contains("Separate next task") && packet.contains("storyboard/inbox"))
+        #expect(packet.contains("local/test:p1") && packet.contains("cutTime") && packet.contains("sceneTime"))
+    }
+
+    @Test func changedReviewEvidenceBlocksTheEntireBatchAndNeverRetries() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let shot = MediaShot(number: "s01", title: "Card")
+        let source = root.appendingPathComponent("plate.png")
+        let data = Data("first version".utf8)
+        try data.write(to: source)
+        let original = MediaTake(path: "plate.png", sha256: MediaFiles.hash(data))
+        var project = MediaProject(shots: [shot])
+        let a = MediaReview(text: "First", shotID: shot.id, source: nil, time: .zero,
+                            cutTime: .zero, cutID: project.cut.id, sceneNumber: shot.code, sceneTime: .zero, view: .scene)
+        let b = MediaReview(text: "Second", shotID: shot.id, source: original, time: .zero)
+        project.reviews = [a, b]
+        _ = try await MediaRepository(root: root).save(project, replacing: nil)
+        let studio = MediaStudio()
+        studio.open(root, from: cluster.agents.first)
+        await studio.waitForJob()
+        studio.stage(a)
+        studio.stage(b)
+        try Data("changed".utf8).write(to: source, options: .atomic)
+        studio.dispatchBatch(to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        #expect(studio.problem?.contains("Not sent") == true && studio.pendingReviews.isEmpty)
+        #expect(studio.stagedReviews == [a, b])
+        #expect(await client.prompts.isEmpty)
+        try data.write(to: source, options: .atomic)
+        studio.deliverPending(through: cluster)
+        await studio.waitForJob()
+        #expect(await client.prompts.isEmpty)
+        #expect(studio.project.reviews == [a, b])
+    }
+
+    @Test func largeBatchReferencesEveryReviewByIDAndRejectsDuplicateOrResolvedInput() throws {
+        var notes = (1...9).map { i in
+            MediaReview(text: "\(i) " + String(repeating: "abc", count: 4_000), shotID: "intro", source: nil, time: .zero)
+        }
+        let id = UUID()
+        let packet = try MediaReview.batchPacket(notes, projectID: "demo", batchID: id)
+        #expect(packet.utf8.count <= MediaRecipient.maximumPromptBytes)
+        #expect(packet.contains(id.uuidString) && packet.contains("Ordered review IDs"))
+        for note in notes { #expect(packet.contains(note.id)) }
+        #expect(throws: MediaProblem.self) { try MediaReview.batchPacket([], projectID: "demo", batchID: id) }
+        #expect(throws: MediaProblem.self) { try MediaReview.batchPacket(notes + notes, projectID: "demo", batchID: id) }
+        notes[0].resolved = "today"
+        #expect(throws: MediaProblem.self) { try MediaReview.batchPacket(notes, projectID: "demo", batchID: id) }
+    }
+}
+
+extension MediaStudioTests {
+    @Test func batchSelectionRestoresByCheckoutWithoutRestoringPermissionToSend() async throws {
+        let domain = "test.StagedReviews.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: domain))
+        defer { prefs.removePersistentDomain(forName: domain) }
+        let root = try folder(), copy = try folder()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: copy) }
+        let shot = MediaShot(number: "s01", title: "Opening")
+        var board = MediaProject(shots: [shot])
+        let reviews = ["Shorten", "Lighten", "Retitle"].map {
+            MediaReview(text: $0, shotID: shot.id, source: nil, time: .zero, cutTime: .zero, cutID: board.cut.id,
+                        sceneNumber: shot.code, sceneTime: .zero, view: .scene)
+        }
+        board.reviews = reviews
+        let repo = MediaRepository(root: root)
+        let revision = try await repo.save(board, replacing: nil)
+        _ = try await MediaRepository(root: copy).save(board, replacing: nil)
+        let studio = MediaStudio(batchDefaults: prefs)
+        studio.open(root)
+        await studio.waitForJob()
+        for index in [2, 0, 1] { studio.stage(reviews[index]) }
+        #expect(studio.stagedReviews.map(\.id) == [reviews[2].id, reviews[0].id, reviews[1].id])
+        let entries = try #require(prefs.persistentDomain(forName: domain))
+        #expect(!String(describing: entries).contains("Shorten"))
+        board.reviews[0].resolved = "today"
+        _ = try await repo.save(board, replacing: revision)
+        let other = MediaStudio(batchDefaults: prefs)
+        other.open(copy)
+        await other.waitForJob()
+        #expect(other.stagedReviews.isEmpty && other.pendingReviews.isEmpty)
+        let restored = MediaStudio(batchDefaults: prefs)
+        restored.open(root)
+        await restored.waitForJob()
+        #expect(restored.stagedReviews == [reviews[2], reviews[1]])
+        #expect(restored.recipient == nil && restored.pendingReviews.isEmpty)
+        restored.resolve(reviews[1])
+        #expect(restored.stagedReviews == [reviews[2]])
+    }
+}

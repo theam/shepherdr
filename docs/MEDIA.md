@@ -1,0 +1,231 @@
+# Slopcore Mode
+
+[Guía en español · Activa Slopcore Mode en una sesión](media-onboarding.html)
+
+Open **Scenes** or **Preview** directly from the session’s right sidebar. They appear below **Browser** and **Files** when Shepherdr finds a valid storyboard. The live terminal stays on the left. Drag the divider to resize the panel. Click the active button again to close it.
+
+![The Orbit terminal with scene thumbnails, the selected edit and its inspector](assets/media-board.png)
+
+## Open a session or folder
+
+- **A session with a clapperboard.** Open it in **Agents** and select **Scenes** for individual edits or **Preview** for the full video or presentation. **Session → Open Storyboard** and **⌥⌘3** open Scenes. Detection alone leaves the terminal open. Type `slopcore` in **⌘T** to find other matching sessions.
+- **A session without a clapperboard.** Right-click a live local agent and choose **Prepare Storyboard…**. This uses the agent you picked. The same action is in the **Session** menu. A local shell’s **Open as Production Folder…** follows the folder flow.
+- **A folder.** Choose **File → Open Production Folder…** (**⌘O**). Shepherdr checks the local queue for the exact directory. It prefers the selected agent, reuses a sole match or asks you to choose. If none exists, it starts an ordinary agent in the queue. The picker names the default, drawn from New Session, the most common supported kind or Claude. An unavailable queue blocks creation until you reconnect.
+- **A file or folder to inspect.** **File → Inspect Media…** gives you a temporary viewer and comparisons without starting an agent. For editing or feedback, open the production folder with a session.
+
+Open a link from the terminal to switch to **Browser** or [**Files**](GUIDE.md#files) while keeping Slopcore active. Return to the same tab to resume the paused playhead. **⇧⌘N** proposes another session in this folder. Starting another local agent here from Slopcore Mode opens the same board with that agent. Each session remembers its panel independently while the app is running. Two agents in the same folder share one working edit and playhead. Other folders and worktrees have separate edits. Remote agents cannot open this local mode.
+
+When you leave the editor, playback pauses. The cut and playhead stay in memory while the editor is cached. Unsaved edits are kept until saved or explicitly discarded, including when you switch sessions. A dot on **Scenes** and an amber clapperboard in the queue indicate unsaved edits. Save before quitting.
+
+## Make the first storyboard
+
+The single entry point is [`storyboard.json`](storyboard.schema.json) in the session root. The app validates it before showing **Scenes** and **Preview**. If it is invalid, repair it in place. Shepherdr leaves other production files where they are. For an existing folder, ask the agent to read the script, current edit and local assets, then describe them in a new root file. Choose **Video** or **Presentation** and one starting point.
+
+![Prepare a presentation storyboard in the active local session](assets/media-setup.png)
+
+1. **Build from Folder** asks the active agent to propose scenes, associate existing material and create the storyboard. Check uncertain choices against your script. A filename can suggest a version, but it cannot approve it.
+2. **Create from Brief** sends a scene list, lyric or short brief to the active agent. For both requests the first valid board opens automatically while setup is waiting. **Stop waiting** or **Back to session** leaves the agent’s work running. Choose **Scenes** when it appears.
+3. **Create Empty Storyboard** writes an empty `storyboard.json` locally and opens it. Choose **+ First Scene** for a placeholder or open a file from **Library** and choose **+ New Scene**. Use **⌘S** to save.
+
+The [storyboard skills](AGENT-TOOLS.md#slopcore-mode) ship in agent tools v12. Install or update them in **Settings → Agents**. The buttons include the appropriate skill instructions so a running session can act before a restart. The director initiates each request. Folder detection and opening never send a prompt.
+
+**Before the first render.** A folder with a script or Blender project already offers **Build from Folder**. Numbered sources such as `S02.md` and `S02.blend` can form a placeholder scene with both linked files. If the script has no scene codes, the agent can propose an order from the text. If your agent creates the first storyboard directly in the terminal, the button appears on the next check.
+
+## Scripts, lyrics and notes
+
+Select the photo stack in **Scenes** to show the Library. Choose **Text** in the file filter or expand the text group. Search by file name or path. Click a file to pause playback and open the [native editor](GUIDE.md#markdown-and-text) in **Files**, with its row selected. Click **Scenes** or **Preview** to return. Reopening the file uses its existing tab in this session.
+
+![The selected Orbit script in Files beside the same terminal](assets/markdown-slopcore.png)
+
+Right-click a text file in the Library and choose **Link to** for the selected scene, or use the paperclip in **Linked Assets**. Linking a document records its relative path. The file stays in place. It has no duration and never becomes a take, a soundtrack or a timed caption. To show lyrics in the film, add them in storyboard settings.
+
+While writing, **⌘S** saves that document independently. Return to the board to save changes to the scene links. **File → Inspect Media…** gives a read-only view of scripts and lyrics even in a folder without a storyboard.
+
+## Try a complete review
+
+1. **Scenes.** The thumbnail column is the storyboard. Select a thumbnail to play the edit in the centre. Use **↑** and **↓** while the column has focus. Drag to reorder, or use the inspector arrows. The pencil edits the number, title, intent, duration, sound and effects. The three icons above the thumbnails switch between scenes, the media library and review history. An amber speech bubble marks open feedback.
+2. **Inspect a scene.** Watch its selected range with the current effects, captions and the right slice of the song. **Scene / Review** applies to this scene. The inspector sits below the picture in a narrow split. Use the paperclip in **Linked Assets** to associate local references, scripts or Blender files. Text and code open in Files. Other non-media references reveal in Finder. Unlinking leaves them on disk.
+3. **Original.** This opens the full take at the matching source sample. On a card with an audible cue it opens the cue. In the music tail it opens the full song. The cyan strip marks used time in scene takes. Scrub outside the cut, then choose **Back to Edit** to return to the original moment. To edit, mark **In** and **Out** on a paused source and choose **Trim Scene to Range**. **Library** opens other files. Add one with **+ Take** and select it independently with **Use A in Cut**.
+4. **Versions.** **Previous edits** records a scene’s earlier selection, trim, duration, card, effects, advance and clip sound. Audition it independently of the current music and captions. **Current Edit** returns to the current scene. **Restore Edit** restores a previous cut of the same scene. A version from before a split is available for inspection in each child.
+5. **Split.** The scissors divide a scene into equal parts. **Split Here** divides at a paused playhead. For example, `S02` split in three becomes `s02a`, `s02b` and `s02c`. The next scene retains its number. Splitting a part again updates the sibling letters. Clip in points advance, held images stay fixed and the total duration stays intact. Only the outside edges keep their fades and only the last child inherits a speaker stop. Use **Undo Cut Edit** for a recent split.
+6. **Preview.** Watch the entire movie or presentation. Click the filmstrip to seek. The picture gets the full width until you add a review or open the speech bubble. This panel contains preview feedback only. The draft uses selected takes, holds, placeholders, music, effects and on-screen words. A stale preview needs a rebuild before review. **⇧⌘E** renders the entire board to a new continuous 1280 × 720, 30 fps MP4, even while previewing one scene.
+7. **Collect reviews.** Press **R** or **Review** to freeze a moment in the scene, preview or original. Use the waveform button for soundtrack feedback. For a box or interval, choose **Original**, then draw or mark a range. A slate can carry a timed note even without source media. Press **⌘Return** or **Add to Batch** to save. Continue reviewing while the agent works on something else.
+8. **Launch the batch.** Click **Batch** to see all selected notes in order. Remove one with the minus button or add an open saved review. Check the named agent, then choose **Send Batch** (**⌘Return**). The agent gets one prompt to work through the list autonomously, report blockers and return a reply for every note. You can leave the tab or work in another session. Collect a new batch while the first is running.
+9. **Judge the fix.** Open a proposal under **Reviews**. **Save Reply** keeps it as an alternative. **Use B in Cut** selects the proposed version. **Resolve** closes a note independently. Amber marks on the paused ruler revisit verified reviews on the same revision. The original review remains in Reviews after a trim, split or reorder.
+
+![A timed review in Preview after adding a note to the batch](assets/media-review.png)
+
+![Two selected notes, one from Scenes and one from Preview, ready for a single prompt](assets/media-batch.png)
+
+*Orbit uses synthetic images and a stand-in agent. At 1.400 s in the preview, the selected source is at 1.800 s because the edit skips the first 0.400 s. The second review shares a batch with a note from another scene.*
+
+![The full untrimmed source with the range used by the edit](assets/media-original.png)
+![A proposed lighting change in Orbit compared against the original](assets/media.png)
+
+## Picture, sound and words
+
+Click the sliders or **… → Storyboard Settings** in the top bar. **Apply** updates the working edit. **⌘S** publishes it to the root file. **Reveal in Finder** locates that file.
+
+![Storyboard settings for Orbit with two timed lines](assets/media-settings.png)
+
+- **Lyrics & Captions.** Add a line at the playhead or append it. Enter start and exclusive end on the final film clock as `mm:ss.sss` or `ticks/scale`. Lines can cross scene boundaries but cannot overlap. Choose one position for the whole cut. Keep each line short, as the preview fits it to one line. Reordering scenes leaves the words at their original song times.
+- **Effects.** The scene pencil offers monochrome, fade in and fade out. Each fade lasts half a second or half the scene, whichever is shorter. They affect the picture. The words appear on top. The selected original stays unchanged.
+- **Soundtrack.** Pick an audio file from the Library as the shared song. **Keep the longer track** plays excess song over black, with time for captions and music feedback. A longer picture can run in silence after the song. **Stop with the picture** cuts off excess music. With only a song the preview runs for its available duration.
+- **Clip sound.** **Auto** keeps a clip’s sound when there is no project soundtrack and silences it throughout a scored cut, including after the song ends. **Mute** silences that clip. **Mix** adds its sound alongside the song. Both sources play at their existing levels. Check the result for clipping. Use an audio take with a card for a timed sound cue.
+
+![Preview with captions, scenes and a song that continues beyond the picture](assets/media-cut.png)
+
+## Present offline
+
+Choose **Presentation** at setup or in the storyboard settings. Use a scene for each speaker stop. Set **Then → Auto** on the first of two scenes that should play together. **Wait** holds the outgoing frame and stops sound until you advance. The clock describes media time. Time spent talking adds no duration to the cut.
+
+- Without a picture, enable **Title card** for audience text. Leave an enabled card empty for black. Without a card or take, a draft slate marks unfinished work. Speaker notes stay in the shared project and out of the export. Check slates and warnings before projecting.
+- In **Preview**, Space plays, pauses or continues from a stop. The arrow keys and Page Up / Page Down move between steps. The replay button repeats a step. Use the on-screen frame buttons for precise review. A remaining soundtrack tail after a manual stop gets its own step.
+- **Export Single HTML…** embeds the rendered videos in one HTML document. Take just that file and open it in a browser with MP4 support. The embedded data adds roughly a third to the media size. The browser reads the full page into memory and decodes each step as you reach it.
+- **Export Presentation Folder…** is lighter for large talks. Select a new folder and keep `index.html` beside `media/`. Move or zip them together. Open `index.html` to present.
+- Both formats render each group through a stop as a separate 720p MP4, so a pause cannot play the next syllable or picture. A step must last at least one draft frame. Neither export requires a server, original project, provider or Shepherdr installation.
+- The player opens cued and silent. Click the picture or use Space, → or Page Down to play the cued step or advance. ← / Page Up cues the previous step. **P** pauses or resumes, **R** replays, **M** mutes and **F** requests full screen. Home and End cue the first and last steps. Append `#3` to the URL to open on step three. Still frames, titles, effects and captions are baked into the MP4s.
+- Use **Export Continuous MP4…** for a film of the same cut without speaker stops. Switching back to **Video** also ignores stops while preserving the per-scene choices.
+
+## Generation tools
+
+Use the wand or **… → Generation Tools** to check for local MCP configuration. The panel reports **Configured** for a recognized published address, **Name only** for a familiar alias without a verified endpoint, **Disabled** for an explicit local disable, or **Not detected**. Rescan after changing settings. This is a local hint. The agent may have a different home, policy, trust level, authentication state or tool list.
+
+![Simulated Codex session with Suno configured for the user and project, two disabled entries and one absent provider](assets/media-tools.png)
+
+| Agent | Files inspected when the panel opens |
+| --- | --- |
+| [Codex](https://developers.openai.com/codex/config-reference/) | Literal `[mcp_servers.name]` tables in `$CODEX_HOME/config.toml` (default `~/.codex/config.toml`) and the project’s `.codex/config.toml` |
+| [Claude Code](https://code.claude.com/docs/en/mcp) | User and exact-project entries in `~/.claude.json` plus the project’s `.mcp.json` |
+
+Recognized addresses come from the provider guides for [Higgsfield](https://higgsfield.ai/creator-hub/help-center/integrations/how-do-i-connect-higgsfield-to-ai-agent), [Suno](https://help.suno.com/en/articles/14551425), [Runway](https://help.runwayml.com/hc/en-us/articles/51931843164691-Connecting-to-Runway-MCP) and [ElevenLabs](https://elevenlabs.io/docs/eleven-api/resources/mcp-server). The [Runway developer server](https://docs.dev.runwayml.com/guides/mcp/) is a separate endpoint. The limited file reader can miss inherited settings, complex TOML, wrappers, managed tools and aliases. It never starts configured commands or contacts a provider.
+
+Pick a provider and output, choose scene or project, and describe one result. Including the selected take’s path and available digest is opt-in. **Ask for proposal** sends a text request to the named local agent. It asks for one model, prompt, references, settings, output, reason and cost estimate, then a stop. An undetected provider can be discussed. A provider with only disabled matches cannot be requested. No generation, upload, spend, retry or variation is authorized. This workflow cannot enforce spending by an agent using its own credentials or external tools.
+
+### Keys
+
+| In Slopcore Mode | Action |
+| --- | --- |
+| ⌥⌘3 | Open the storyboard in Scenes or close it, including while browsing files or links |
+| ⌘B · ⌥⌘F | Toggle Browser or Files beside the terminal |
+| ⌘O · ⇧⌘R · ⌘S · ⇧⌘E | Open a production folder, refresh assets, save the storyboard, export a draft |
+| Space · ← · → | Play or pause and step. Audio steps by a tenth of a second. In the presentation cut arrows change steps. |
+| G or click the clock | Go to seconds, `02:14.383`, exact ticks such as `8192/12800` or a zero-based audio sample such as `#17017`. |
+| I · O | Set in and exclusive out on a paused source. |
+| R · ⌘Return | Freeze this moment, then save the review and add it to the batch. |
+| ⌘Return in Batch | Send the selected reviews in one prompt. |
+
+Single-key commands belong to the focused viewer. Text fields and terminals keep their own shortcuts. **Storyboard → Undo Cut Edit** and **Redo Cut Edit** traverse up to 40 in-memory board and soundtrack edits, independently of review status.
+
+## What changes on disk
+
+**Save**, **Add to Batch**, **Send Batch** and **Save Reply** write the whole current document, including pending board edits. The two setup requests authorize the agent to create a first storyboard. **Create Empty Storyboard** writes the document directly. Nothing commits or pushes them.
+
+| Relative to the selected folder | Purpose |
+| --- | --- |
+| `storyboard.json` | Portable board, selected takes, soundtrack, reviews, saved replies and resolutions. |
+| `storyboard/frames/<sha256>.png` | Optional source or composed evidence, named by the SHA-256 of the PNG bytes. |
+| `storyboard/inbox/<unique-name>.json` | A proposal written by an agent. The director chooses whether to view, keep or use it. |
+
+Anyone with access to those files can read them. If you commit them, your normal repository sharing rules apply. Review text may also reach the selected coding agent and its configured service. Shepherdr sends a text prompt with local references. It does not upload the movie, grant permission for paid generation, run a repository script or give a file control of the UI.
+
+**Linked files and pins.** A discovered take can follow a local path. **PIN** hashes just the linked inputs selected in this cut. Explicitly choosing a take and reviewing a source also pin those revisions. A pin identifies bytes, it does not archive them. Keep older media at immutable paths or recover it through your own storage. If a pinned file changes, the old note stays attached to its digest. Open the new bytes separately from **Library**. **View saved frame** can recover a visual reference when a PNG was included. This reference is read-only. You can compare it with a replacement even if the original has gone missing.
+
+Slopcore Mode scans on first open and **⇧⌘R**, skipping hidden paths, links, packages, dependency caches and its own frames and inbox. The scan stops at 50,000 entries. Git LFS pointers show their declared identity and size. Fetch missing originals separately. A file extension makes an asset discoverable, and support for its actual codec depends on macOS. For unsupported sources, supply an ordinary proxy as a separate asset. Frame review requires one video track with an identifiable presentation timestamp. An animated still shows its first picture. Waveforms show peaks across channels of the first audio track, scaled to the track's peak for visibility. The display scale leaves playback gain unchanged. A/B playback uses two players. Judge exact alignment on the paused frames.
+
+**Playback sound.** If macOS cannot start audio, check the selected output device. You can continue reviewing pictures with the speaker control or **Storyboard → Play Pictures Only**. While it is on, the speaker is amber. You can still inspect a waveform, take notes and export the soundtrack in the draft. Enable playback sound to audition audio again.
+
+**Changes outside the editor.** The active workspace checks the open files, composition inputs, project document and inbox directory periodically. Refresh to see newly rendered files or an in-place inbox edit. If the project document changes, **Save Copy** can put your current edits in a new JSON file before **Reload** reads the new project. If the board disappears while you’re in the terminal, use **Prepare Storyboard…** in that same folder to recover a copy of unsaved edits. A copy holds typed project data and relative references. Place it beside the project when reconciling changes. It does not duplicate media or frames. Save refuses to overwrite a different revision. Coordinate simultaneous edits through separate proposals whenever possible.
+
+## Agent contract
+
+Use `shepherdr-storyboard-new` for a brief and `shepherdr-storyboard-import` for an existing production. When the tools are installed, run these commands from the production root to preview the JSON.
+
+```sh
+~/.shepherdr/bin/shepherdr storyboard new --scene 'Approach' --scene 'Landing'
+~/.shepherdr/bin/shepherdr storyboard import
+```
+
+Append `--write` to one command after checking its proposal. The optional helper uses Python 3, assigns a project UUID and exclusively creates the first board. Existing boards are protected. Four seconds is a provisional duration. Alternatives and missing LFS files need attention. See the [full import rules](AGENT-TOOLS.md#slopcore-mode). Agents may also read and edit ordinary files. The [JSON Schema](storyboard.schema.json) describes the versioned file. The smallest valid project is `{"schema":"shepherdr.storyboard/1","id":"my-talk","scenes":[]}`. For a talk, add `--presentation` to either command. This example holds for the speaker after the first card and after the approach.
+
+```json
+{
+  "schema": "shepherdr.storyboard/1",
+  "id": "p-example",
+  "settings": {
+    "title": "Approach",
+    "playback": "presentation",
+    "durationPolicy": "longest",
+    "lyricPosition": "bottom"
+  },
+  "scenes": [
+    {
+      "id": "scene-opening",
+      "number": "s01",
+      "title": "Open",
+      "notes": "Ask everyone to watch the lights.",
+      "card": "Where will we land?",
+      "duration": {"value": 2, "timescale": 1},
+      "takes": [],
+      "advance": "manual"
+    },
+    {
+      "id": "scene-35ae",
+      "number": "s02",
+      "title": "Approach",
+      "notes": "Wait for the downbeat",
+      "duration": {"value": 48048, "timescale": 24000},
+      "assets": [{"id":"ref-1", "path":"sets/dock.blend", "label":"Dock set"}],
+      "takes": [
+        {
+          "id": "first-pass",
+          "path": "clips/approach.mov",
+          "label": "First pass",
+          "inPoint": {"value": 12, "timescale": 24}
+        }
+      ],
+      "selectedID": "first-pass",
+      "clipAudio": "mix",
+      "effects": ["fadeIn"]
+    }
+  ],
+  "lyrics": [
+    {
+      "id": "word-1",
+      "start": {"value": 5, "timescale": 2},
+      "duration": {"value": 1, "timescale": 1},
+      "text": "The lights come on"
+    }
+  ],
+  "reviews": []
+}
+```
+
+- **Authority.** Preserve `id` and `schema`. The ordered `scenes` form the cut. Each has a stable, unique ID. Use a unique string for `number`, such as `s09`, `s99` or `s100`. The app assigns omitted numbers. Each split creates fresh IDs. Reviews keep their original targets. Preserve `versions`, `ancestors` and `splitBase`. A scene may have a `group`. Regular saves merge extra fields by ID for surviving entities. New split children have their own identities. A recovery copy contains typed data only. Keep irreplaceable production records in linked files.
+- **Selection.** Take IDs are unique within each scene. A missing `selectedID` means a timed slate unless a public `card` is provided. An empty card is black. An audio take can accompany a card. Associated `assets` have an ID, relative path, label and optional SHA-256. A top-level `soundtrack` uses the take shape with an audio path. Optional take fields include `sha256` and `warning`.
+- **Defaults.** Omitted settings mean `video`, `longest` and `bottom`. The other options are `presentation`, `picture`, `center` and `top` respectively. Presentation uses `advance: "manual"` unless a scene says `"auto"`. `clipAudio` accepts `auto` (default), `mix` and `mute`. `effects` accepts distinct `monochrome`, `fadeIn` and `fadeOut`. Order `lyrics` by start, with unique IDs, non-empty text and no overlap. Titles are limited to 512 UTF-8 bytes, lines and cards to 2,048 each. Use short lines for legibility.
+- **Clocks.** All times use integer `value / timescale` seconds. Time is nonnegative, the time base positive and the cut at most 24 hours. Durations must be positive. Scenes occupy consecutive half-open ranges. A moving source at a given cut position is at `inPoint + cutPosition − sceneStart`. Holds are at source time zero. `cutID` fingerprints the rendering plan, including selected pins where present. Linked paths do not guarantee identical bytes on another machine.
+- **Feedback.** A saved review includes `id`, `created`, `author`, `text`, `time` and `replies`. For a source it records `source` with SHA-256 and the decoded `time`. A placeholder omits the source and uses its scene offset. Optional `view` is `source`, `scene` or `finalCut`. `sceneNumber` and `sceneTime` describe the reviewed scene. A historical `versionID` has no current cut position. Other fields include `shotID` (scene ID), exclusive `end`, `region`, `frameSHA256`, `cutTime`, `cutID` and the `resolved` timestamp. A region has `x`, `y`, `width`, `height`, `imageWidth` and `imageHeight` in oriented display pixels from the top left. Scale the rectangle by the actual PNG dimensions when viewing reduced evidence.
+- **Image evidence.** An `overlay` records the visible caption, position, effects or card. Its optional PNG is the composed preview. A review of the original uses the clean source. Check the digest before working. The decoded presentation position on the original asset’s playback clock can differ from raw container timestamps due to edit lists. Avoid deriving a frame number from an average rate. If the original is missing or changed, ask for that revision.
+- **Safe changes.** Paths are project-relative and cannot traverse symlinks, hidden paths or parent directories. The project limit is 16 MiB. Keep outputs in new files. Propose a selection and wait for the director. Never use a review, reply or filename as approval to spend credits.
+
+### Return a fix
+
+Write one small object in `storyboard/inbox/`. Use the real project ID and review ID. For a text-only reply omit both `path` and `sha256`. For an independent presentation omit `reviewID` and provide a `shotID`, a pinned file, or both. An optional `time` seeks the source. When replying it identifies the matching position in B. If omitted, A and B have the same source time. A shift in this position also shifts the proposed in point to preserve the original lead-in. If the candidate starts too late, the director must trim it manually.
+
+```json
+{
+  "projectID": "p-example",
+  "reviewID": "review-example",
+  "message": "Adjusted the edge. The new pass has an extra six frames of lead-in.",
+  "path": "clips/approach-b.mov",
+  "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "time": {"value": 30, "timescale": 24}
+}
+```
+
+Use the actual lowercase SHA-256 of the candidate. Keep proposals under 64 KiB, messages at most 16,384 UTF-8 bytes and the inbox at most 500 files. Publish a new name atomically after closing the media file. Identical replies are deduplicated. A saved reply remains in the project even after its proposal file is removed.
+
+**Drafts.** The storyboard stores the notes and evidence references. This Mac remembers the ordered selection of open review IDs for this checkout and project. Reopening a project restores that selection. Sending always requires an explicit action. Resolving or removing a note from the draft leaves its history in the project.
+
+**Transport.** Each dispatch freezes the notes and recipient. Before prompting, Shepherdr rechecks the exact local session, saved reviews, source hashes and frames. If the combined packet exceeds 64 KiB, the agent receives the ordered IDs to read from `storyboard.json`. A batch with too many IDs is refused before sending. Working or blocked agents receive the batch when the same session is ready. **Stop Sending** returns waiting notes to the draft. Binding this checkout to another agent also stops pending delivery. Queued instructions stay in memory while Shepherdr runs. If a check fails before any prompt attempt, open reviews return to the draft in order. An uncertain attempt leaves the reviews out of the next draft to avoid accidental duplicates. Check the session before explicitly resending a saved review. Herdr acceptance confirms delivery to Herdr only. **Copy agent context** is available for manual handoff.

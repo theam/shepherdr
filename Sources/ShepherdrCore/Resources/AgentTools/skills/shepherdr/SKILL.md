@@ -15,7 +15,15 @@ Check that you run inside Herdr first:
 test "${HERDR_ENV:-}" = 1
 ```
 
-Outside Herdr, Shepherdr can't tell which session you are. Only `handoff --to`, `notify` and `spawn` without links work there.
+Outside Herdr, Shepherdr can't tell which session you are. For session work only `handoff --to`, `notify` and `spawn` without links work there.
+
+## Slopcore Mode
+
+For a new production, use `shepherdr-storyboard-new`. For an existing folder of takes and references, use `shepherdr-storyboard-import`. Read either workflow with `~/.shepherdr/bin/shepherdr skill NAME`. The storyboard commands work locally even outside Herdr. Add `--presentation` for speaker-controlled advances. Preview the JSON first and preserve any existing board. A valid `storyboard.json` with schema `shepherdr.storyboard/1` in the session root adds Scenes and Preview to the right sidebar and a clapperboard to the queue. Keep review evidence in `storyboard/frames/` and return proposals under `storyboard/inbox/`.
+
+When you receive a review batch, check the project ID and look up only the requested review IDs in `storyboard.json`, in order. Verify the source and frame digests before using them. Work through every item you can complete within existing permissions. Report blockers per item and continue with the rest. Leave one new `storyboard/inbox/<unique-name>.json` reply per review with `projectID`, `reviewID` and `message`. Include a relative `path` and lowercase `sha256` together for a replacement. Preserve originals, selections and open review status. Summarize the batch when finished.
+
+Before any paid generation, show the provider, model, prompt, references, parameters, intended result and estimated cost. Ask for explicit approval of that single operation. Each retry or variation needs its own approval.
 
 ## Machines
 
@@ -91,7 +99,7 @@ Close a session only when the user asks you to. Shepherdr then shows the user a 
 ~/.shepherdr/bin/shepherdr notify "Migration finished: 1,204 rows moved."
 ```
 
-- `open` opens a page or a file in your session's browser in Shepherdr, beside your terminal. Use it when the user asks you to open, show or preview something there. It renders Markdown, and shows HTML, pictures, PDFs and text.
+- `open` presents a page or file beside the session terminal when the user asks to see it in Shepherdr. Browser shows web pages, HTML and PDFs. Files selects local Markdown, text, source code, pictures, videos and audio in its native viewers.
   - On the user's Mac, the file itself opens, with the pictures and pages beside it.
   - From another machine, Shepherdr opens a copy of the file, up to 5 MB, once the user lets it: files beside it don't come along. A page there only gets suggested, and `localhost` means the user's Mac, not this machine.
 - `pin` adds a link to your session's resources in Shepherdr.

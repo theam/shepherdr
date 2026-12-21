@@ -63,8 +63,109 @@ struct AgentToolsTests {
         #expect(kit.files["bin/shepherdr"]?.hasPrefix("#!/bin/sh") == true)
         let skill = try #require(kit.files["skills/shepherdr/SKILL.md"])
         #expect(skill.hasPrefix("---\nname: shepherdr\ndescription: "))
+        for name in ["shepherdr-storyboard-new", "shepherdr-storyboard-import"] {
+            #expect(kit.files["skills/\(name)/SKILL.md"]?.hasPrefix("---\nname: \(name)\ndescription: ") == true)
+        }
         // The skill never names machines: they change, the skill only changes with the tools.
         #expect(!skill.contains("Homelab"))
+    }
+
+    @Test func storyboardSkillsInstallRepairAndRemoveWithTheKit() throws {
+        let home = try ScratchHome()
+        defer { home.remove() }
+        let manager = FileManager.default
+        let kit = try AgentTools.bundled()
+        let env = ["CODEX_HOME": home.path + "/codex home"]
+        let folders = [".claude", "codex home"].map { home.url.appendingPathComponent($0 + "/skills") }
+        for folder in folders {
+            try manager.createDirectory(at: folder.appendingPathComponent("personal"), withIntermediateDirectories: true)
+        }
+        let script = try AgentTools.installScript(kit, list: nil, instance: "0123456789ab")
+        let existing = folders[0].appendingPathComponent("shepherdr-storyboard-new")
+        try manager.createDirectory(at: existing, withIntermediateDirectories: false)
+        // A collision exits before the script body is read, so avoid writing to a closed pipe.
+        let installer = home.url.appendingPathComponent("install.sh")
+        try script.write(to: installer, atomically: true, encoding: .utf8)
+        #expect(try home.sh([installer.path], environment: env).status != 0)
+        #expect(manager.fileExists(atPath: existing.path))
+        try manager.removeItem(at: existing)
+
+        let old = AgentTools.Kit(version: 7, files: kit.files.filter { !$0.key.hasPrefix("skills/shepherdr-storyboard-") })
+        let oldScript = try AgentTools.installScript(old, list: nil, instance: "0123456789ab")
+        #expect(try home.sh(["-s"], input: oldScript, environment: env).status == 0)
+        func check() throws -> AgentTools.Check {
+            try AgentTools.parseCheck(home.sh(["-c", AgentTools.checkScript], environment: env).out)
+        }
+        // A missing v8 skill must not turn a v7 update into an automatic repair.
+        #expect(try check().lacksSkill == false)
+        #expect(try home.sh(["-s"], input: script, environment: env).status == 0)
+        for folder in folders {
+            for name in ["shepherdr-storyboard-new", "shepherdr-storyboard-import"] {
+                let file = folder.appendingPathComponent("\(name)/SKILL.md")
+                #expect(try String(contentsOf: file, encoding: .utf8) == kit.files["skills/\(name)/SKILL.md"])
+            }
+        }
+        try manager.removeItem(at: existing.appendingPathComponent("SKILL.md"))
+        #expect(try check().lacksSkill == true)
+        #expect(try home.sh(["-s"], input: script, environment: env).status == 0)
+        #expect(try check().lacksSkill == false)
+        #expect(try home.sh(["-c", AgentTools.uninstallScript], environment: env).status == 0)
+        for folder in folders {
+            #expect(try manager.contentsOfDirectory(atPath: folder.path) == ["personal"])
+        }
+    }
+
+    @Test func installedStoryboardHelperProducesEditableSlopcoreStoryboards() throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let home = try ScratchHome()
+        defer { home.remove() }
+        let script = try AgentTools.installScript(AgentTools.bundled(), list: nil, instance: "0123456789ab")
+        #expect(try home.sh(["-s"], input: script).status == 0)
+        let draft = try home.shepherdr(["storyboard", "new", "--title", "Flight", "--presentation",
+                                        "--scene", "Arrival", "--scene", "Departure"])
+        let board = try JSONDecoder().decode(MediaProject.self, from: draft.data)
+        try board.validate()
+        #expect(board.schema == "shepherdr.storyboard/1")
+        #expect(UUID(uuidString: board.id) != nil)
+        #expect(board.settings == MediaSettings(title: "Flight", playback: .presentation))
+        #expect(board.shots.map(\.code) == ["s01", "s02"])
+        #expect(board.shots.allSatisfy { $0.takes.isEmpty && $0.selectedID == nil })
+        #expect(board.steps(through: MediaTime(seconds: 8)).count == 2)
+
+        for path in ["S02a_v01.mov", "S02a_v02.mov", "S02a.py", "S100.jpg"] {
+            try Data().write(to: home.url.appendingPathComponent(path))
+        }
+        let result = try home.shepherdr(["storyboard", "import", "--title", "Flight", "--write"])
+        #expect(result.status == 0, "\(result.err)")
+        let data = try Data(contentsOf: home.url.appendingPathComponent("storyboard.json"))
+        let imported = try JSONDecoder().decode(MediaProject.self, from: data)
+        try imported.validate()
+        #expect(imported.schema == "shepherdr.storyboard/1")
+        #expect(UUID(uuidString: imported.id) != nil)
+        #expect(imported.settings == MediaSettings(title: "Flight"))
+        #expect(imported.shots.map(\.code) == ["s02a", "s100"])
+        #expect(imported.shots.first?.takes.count == 2)
+        #expect(imported.shots.first?.selectedID == nil)
+        #expect(imported.shots.first?.assets?.first?.path == "S02a.py")
+        #expect(imported.shots.last?.selected?.path == "S100.jpg")
+    }
+
+    @Test func storyboardSkillExamplesUseTheNativeContract() throws {
+        let kit = try AgentTools.bundled()
+        func example(_ command: String) throws -> Data {
+            let skill = try #require(kit.files["skills/shepherdr-storyboard-\(command)/SKILL.md"])
+            let start = try #require(skill.range(of: "```json\n")).upperBound
+            let end = try #require(skill[start...].range(of: "\n```")).lowerBound
+            return Data(skill[start..<end].utf8)
+        }
+        let board = try JSONDecoder().decode(MediaProject.self, from: example("new"))
+        let scene = try JSONDecoder().decode(MediaShot.self, from: example("import"))
+        try board.validate()
+        try MediaProject(shots: [scene]).validate()
+        #expect(board.lyrics.first?.id == "line-1")
+        #expect(board.shots.first?.advance == .manual)
+        #expect(scene.clipAudio == .mix)
+        #expect(scene.effects == [.monochrome, .fadeOut])
     }
 
     @Test func installingPutsTheToolsTheSkillsAndTheListInPlace() throws {
@@ -158,7 +259,7 @@ struct AgentToolsTests {
     /// fingerprint here: after bumping it, add the new one this test prints.
     @Test func changingTheToolsTakesANewVersion() throws {
         // 3, with `shepherdr run`, only reached test builds; 4 replaces it on their machines.
-        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166"]
+        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925"]
         let kit = try AgentTools.bundled()
         var hash = SHA256()
         for path in kit.files.keys.sorted() where path != "VERSION" {

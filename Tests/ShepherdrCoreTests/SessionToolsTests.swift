@@ -201,29 +201,6 @@ struct TerminalMenuTests {
     }
 }
 
-@Suite @MainActor struct MarkdownRendererTests {
-    @Test func markdownBecomesAStyledPage() {
-        let page = MarkdownRenderer.page(markdown: "# Plan\n\n- [x] done\n\n| a | b |\n|---|---|\n| 1 | 2 |",
-                                         file: URL(fileURLWithPath: "/tmp/a <b>.md"))
-        #expect(page.contains("<h1>Plan</h1>"))
-        #expect(page.contains("<table>"))
-        #expect(page.contains("type=\"checkbox\""))
-        #expect(page.contains("<title>a &lt;b&gt;.md</title>"))
-    }
-
-    @Test func localImagesAreEmbedded() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: folder.appendingPathComponent("dog.png"))
-        let page = MarkdownRenderer.page(markdown: "![dog](dog.png) ![web](https://example.com/a.png) ![gone](gone.png)",
-                                         file: folder.appendingPathComponent("plan.md"))
-        #expect(page.contains("src=\"data:image/png;base64,iVBORw==\""))
-        #expect(page.contains("src=\"https://example.com/a.png\""))
-        #expect(page.contains("src=\"gone.png\""))
-    }
-}
-
 struct WorkspaceCommandTests {
     @Test func renamingUsesHerdrsWorkspaceCommand() async throws {
         let runner = RecordingRunner([output("{\"id\":\"cli:workspace:rename\",\"result\":{}}")])

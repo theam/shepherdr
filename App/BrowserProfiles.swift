@@ -60,6 +60,7 @@ struct BrowserProfileMenu {
 struct BrowserProfileChip: View {
     let profile: BrowserProfile
     let menu: BrowserProfileMenu
+    var compact = false
     @Environment(\.openSettings) private var openSettings
     @AppStorage(SettingsView.tabKey) private var settingsTab = SettingsView.Tab.general.rawValue
 
@@ -71,7 +72,8 @@ struct BrowserProfileChip: View {
                 openSettings()
             }
         } label: {
-            Text("◐ \(profile.name)").font(Theme.mono(10.5, .semibold)).lineLimit(1)
+            Text(compact ? "◐" : "◐ \(profile.name)").font(Theme.mono(10.5, .semibold)).lineLimit(1)
+                .frame(maxWidth: 120)
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .tint(Theme.cyan)
