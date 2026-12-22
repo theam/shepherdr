@@ -1,17 +1,10 @@
 Native macOS console for herding your coding agents across your Herdr machines: one prioritized queue, the real terminal of every session, a browser per session, and a notification when it's your turn.
 
-### What's new in 0.11.0
+### What's new in 0.11.1
 
-Keep the agent’s terminal in view while you check a page, edit a file or review a cut. Choose a panel in the session’s right sidebar. Click the same button again to give the terminal the whole width.
+From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from 0.10? [Shepherdr 0.11.0](https://github.com/theam/shepherdr/releases/tag/v0.11.0) added the Browser, Resources and Files panels beside the terminal, Slopcore Mode for editing and reviewing video with your agent, and Shepherdr Remote for Android.
 
-- **Browser and Resources.** Keep pull requests, issues and saved links beside the page, or above it in a narrow window. Each session remembers whether Resources is open. Click the bookmark beside the address to save the current page, or paste an HTTP or HTTPS link and bookmark it before pressing Return. Your page stays put. A filled bookmark means you already saved the link. Close the session browser with **Browser** or **⌘B**.
-- **Files.** Browse the local session folder, reveal it in Finder and open files in tabs. Switch Markdown between formatted writing and source, edit code with syntax highlighting, or inspect images, video and audio. Markdown links from the terminal open in the native editor. Use **⌥⌘F** for Files.
-- **Slopcore Mode.** A valid `storyboard.json` in a local session’s root adds a clapperboard to the queue and **Scenes** and **Preview** to the sidebar. To start, choose **Session → Prepare Storyboard…** with an agent, or **File → Open Production Folder…**. Agent tools v12 include skills for starting from a brief or an existing folder.
-- **Review a scene or the whole cut.** Compare takes with the original, check the timing of music, lyrics and effects, then press **R** to leave a note at the playhead. Save notes as you go. **Send Batch** groups them into one request for the session’s agent. Compare the reply with the reviewed version before changing the cut. Reviews and frame evidence are project files.
-- **Present offline.** Set speaker stops and export a single HTML file with embedded video, a folder for a larger talk, or a continuous MP4. Speaker notes stay in the project.
-- **Shepherdr Remote for Android** joins the iPhone companion. Build the Android app separately from the [source and instructions](https://github.com/theam/shepherdr/blob/v0.11.0/docs/DEVELOPMENT.md#shepherdr-remote-android).
-
-See the [session guide](https://github.com/theam/shepherdr/blob/v0.11.0/docs/GUIDE.md#files) and [Slopcore walkthrough](https://github.com/theam/shepherdr/blob/v0.11.0/docs/MEDIA.md) for the controls, file formats and limits. Generation Tools can ask the agent for a proposal. Paid runs require separate approval in the tool that executes them.
+- **Codex sessions scroll again after working for a while.** The wheel and trackpad now scroll what is under the pointer in full-screen programs that read the mouse, such as Codex. Before, a Codex session whose turn had filled the screen ignored the wheel, even after resizing the window. Shepherdr Remote scrolls them at the middle of the screen.
 
 ### Download and install
 
