@@ -152,7 +152,11 @@ private final class MockTerminalConnection: HerdrTerminalConnection, @unchecked 
     }
     var isClosed: Bool { lock.withLock { closed } }
     var scrolls: [String] {
-        lock.withLock { inputs.compactMap { if case .scroll(let up, let lines) = $0 { "\(up ? "up" : "down") \(lines)" } else { nil } } }
+        lock.withLock { inputs.compactMap { if case .scroll(let up, let lines, _, _) = $0 { "\(up ? "up" : "down") \(lines)" } else { nil } } }
+    }
+    /// The zero-based cells the wheel turned at.
+    var scrollCells: [String] {
+        lock.withLock { inputs.compactMap { if case .scroll(_, _, let column, let row) = $0 { "\(column),\(row)" } else { nil } } }
     }
     var clicks: [String] {
         lock.withLock {
@@ -326,6 +330,28 @@ private actor MockTerminalClient: HerdrTerminalClient {
         store.click(column: 12, row: 5)
         try await wait { controller.clicks.count == 2 }
         #expect(controller.clicks == ["down 12,5", "up 12,5"])
+    }
+
+    @Test func theWheelTurnsWhereThePointerIs() async throws {
+        // Without a cell Herdr turns a program's wheel at the top-left one, where Codex pins the
+        // prompt of the answer it shows, and ignores it.
+        let command = try TerminalJSON.command(.scroll(up: true, lines: 3, column: 40, row: 12))
+        #expect(String(decoding: command, as: UTF8.self)
+            == #"{"column":40,"direction":"up","lines":3,"row":12,"type":"terminal.scroll"}"# + "\n")
+        let controller = MockTerminalConnection()
+        let target = TerminalTarget(machine: .local, terminalID: "a", title: "Agent", workspace: "Project")
+        let store = TerminalStore(target: target, mode: .control, client: MockTerminalClient([controller]))
+        defer { store.disconnect() }
+        store.open()
+        try await wait { store.status == .interactive }
+        store.scroll(up: true, lines: 3, column: 7, row: 4)
+        // The phone's buttons have no pointer: the middle of the screen.
+        store.resize(columns: 120, rows: 40)
+        store.scroll(up: false, lines: 2)
+        store.scrollToLatest()
+        try await wait { controller.scrollCells.count == 3 }
+        #expect(controller.scrolls == ["up 3", "down 2", "down 500"])
+        #expect(controller.scrollCells == ["7,4", "60,20", "60,20"])
     }
 
     @Test func aLockedTerminalCannotScroll() async throws {

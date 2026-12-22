@@ -32,8 +32,10 @@ enum TerminalJSON {
         switch input {
         case .bytes(let bytes): object = ["type": "terminal.input", "bytes": bytes.base64EncodedString()]
         case .resize(let size): object = ["type": "terminal.resize", "cols": size.columns, "rows": size.rows]
-        case .scroll(let up, let lines):
-            object = ["type": "terminal.scroll", "direction": up ? "up" : "down", "lines": min(500, max(1, lines))]
+        case .scroll(let up, let lines, let column, let row):
+            // Without a cell, Herdr turns a program's wheel at the top-left one.
+            object = ["type": "terminal.scroll", "direction": up ? "up" : "down", "lines": min(500, max(1, lines)),
+                      "column": max(0, column), "row": max(0, row)]
         case .mouse(let pressed, let column, let row):
             object = ["type": "terminal.mouse", "action": pressed ? "down" : "up", "button": "left",
                       "column": max(0, column), "row": max(0, row)]

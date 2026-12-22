@@ -1,5 +1,15 @@
 # Verification
 
+## Scrolling Codex where the pointer is (unreleased)
+
+Validated on 2026-12-21 on macOS 26.6 with Herdr 0.9.5. A Codex session that had been working for a while wouldn't scroll in Shepherdr, and resizing the window didn't help.
+
+- **The cause.** Shepherdr sent `terminal.scroll` without a cell, so Herdr gave a full-screen program that reads the mouse its wheel report at the top-left cell. Codex 0.177.3's source scrolls its transcript only when a wheel report falls inside it. Once a turn's output pushes the prompt off the top, Codex pins that prompt in the first row, outside the transcript, so every scroll from Shepherdr landed on it and did nothing. Real Codex was not run: a stand-in played its part, and Codex's code was read on GitHub.
+- **Against a real Herdr,** in a scratch home with a server of its own, with a stand-in Codex that redraws in the alternate screen and reads the mouse. Before the change, every scroll reached it as `ESC[<64;1;1M`, whatever the line count. After it, Shepherdr's own store, view and `herdr` connection sent the wheel at the cell under a pointer (`ESC[<64;21;10M` for column 20, row 9). Without a pointer it went to the middle of the screen (`ESC[<65;55;18M` at 109×35, `ESC[<65;50;16M` at 99×31). That held attached, back within the rest delay, back after resting, and back at another size. In the normal screen, Herdr scrolled its history by the same seven lines with a cell and without one, and nothing reached the program.
+- **What else was ruled out** in the same server, comparing the view with `herdr pane read --source visible` row by row. Leaving the session and coming back, within the rest delay or after resting, at the same size or another, with Herdr's own client attached at another size, and with emoji, wide and combining characters: every row matched. Repaints asked for while the view was out of the window were all made when it came back. Herdr sends no kitty images in session frames, and synchronized output never stayed frozen. Closing a control client and attaching another at once was never refused locally, 10 times out of 10.
+- `swift test`: all tests passed, with new ones for the scroll command's cell, the store's cell and its default, and the view's cell under the pointer, including its margins.
+- **Not checked by hand:** real Codex in the app, scrolling from the phone (it now turns at the middle of the screen), and the garbled screen on coming back, which didn't reproduce with the stand-in. If it shows again, comparing the screen with `herdr pane read <pane> --source visible` tells whether Herdr has the same paint.
+
 ## 0.11.0 release rehearsal
 
 On 2026-12-21, tested the session tools with the changes through `11cfd77` on `main`, using an Apple Silicon Mac with macOS 26.6.2, Xcode 27 and Swift 6.4.

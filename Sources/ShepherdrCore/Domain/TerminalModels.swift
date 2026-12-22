@@ -125,7 +125,10 @@ public enum TerminalEvent: Equatable, Sendable {
 public enum TerminalInput: Sendable {
     case bytes(Data)
     case resize(TerminalSize)
-    case scroll(up: Bool, lines: Int)
+    /// The wheel turned by whole lines over a zero-based cell of the visible terminal. Herdr scrolls
+    /// its history by those lines; a full-screen program that reads the mouse, such as Codex, gets
+    /// one wheel turn at that cell instead and scrolls whatever it shows there.
+    case scroll(up: Bool, lines: Int, column: Int, row: Int)
     /// The left button pressed or released at a zero-based cell of the visible terminal. Herdr
     /// encodes it for the program's mouse mode and drops it when the program doesn't read the mouse.
     case mouse(pressed: Bool, column: Int, row: Int)
