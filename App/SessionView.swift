@@ -94,7 +94,7 @@ struct SessionView: View {
         switch destination {
         case .browser, .files:
             workspace.toggle(destination)
-        case .scenes, .preview:
+        case .storyboard:
             model.toggleStoryboardPanel(destination, for: id)
         }
     }
@@ -123,9 +123,9 @@ struct SessionView: View {
                 SessionFiles(workspace: workspace, root: model.localFolder(of: id), folderHelp: model.folderHelp(for: id)) {
                     model.showFolder(of: id)
                 }
-            case .scenes, .preview:
+            case .storyboard:
                 if let studio {
-                    MediaWorkArea(model: model, studio: studio, workspace: workspace, preview: panel == .preview)
+                    MediaWorkArea(model: model, studio: studio, workspace: workspace)
                 }
             case nil:
                 EmptyView()

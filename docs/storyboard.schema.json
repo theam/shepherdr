@@ -41,29 +41,34 @@
     "duration": { "$ref": "#/$defs/time", "properties": { "value": { "minimum": 1 } } },
     "reference": {
       "type": "object",
-      "required": ["id", "path", "label"],
+      "required": ["path"],
       "properties": {
-        "id": { "$ref": "#/$defs/id" },
+        "id": { "$ref": "#/$defs/id", "description": "Defaults to the path. Unique within its scene." },
         "path": { "$ref": "#/$defs/path" },
-        "label": { "type": "string" },
+        "label": { "type": "string", "default": "" },
         "sha256": { "$ref": "#/$defs/digest" }
+      }
+    },
+    "asset": {
+      "$ref": "#/$defs/reference",
+      "properties": {
+        "role": { "enum": ["concept", "frame", "reference", "source"], "description": "concept: the scene's master picture, at most one. frame: stills of the shot. reference: guides the work. source: files that produce it, such as a Blender scene. Without a role, playable files count as references and the rest as sources." }
       }
     },
     "take": {
       "$ref": "#/$defs/reference",
-      "required": ["inPoint"],
       "properties": {
-        "inPoint": { "$ref": "#/$defs/time" },
+        "inPoint": { "$ref": "#/$defs/time", "default": { "value": 0, "timescale": 1 } },
         "warning": { "type": "string" }
       }
     },
     "edit": {
       "type": "object",
-      "required": ["id", "title", "duration"],
+      "required": ["id", "duration"],
       "properties": {
         "id": { "$ref": "#/$defs/id" },
         "number": { "$ref": "#/$defs/id", "description": "Editable string, e.g. s02b or 08A." },
-        "title": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "description": "A scene without one shows its number or ID." },
         "duration": { "$ref": "#/$defs/duration" },
         "effects": { "$ref": "#/$defs/effects" },
         "clipAudio": { "enum": ["auto", "mute", "mix"], "default": "auto" },
@@ -73,20 +78,20 @@
     },
     "scene": {
       "$ref": "#/$defs/edit",
-      "required": ["notes", "takes"],
       "properties": {
-        "notes": { "type": "string", "description": "Production intent or speaker notes. Excluded from the film." },
+        "notes": { "type": "string", "default": "", "description": "Production intent or speaker notes. Excluded from the film." },
         "group": { "type": "string" },
-        "takes": { "type": "array", "items": { "$ref": "#/$defs/take" } },
+        "takes": { "type": "array", "items": { "$ref": "#/$defs/take" }, "default": [] },
         "selectedID": { "$ref": "#/$defs/id" },
-        "assets": { "type": "array", "items": { "$ref": "#/$defs/reference" } },
+        "assets": { "type": "array", "items": { "$ref": "#/$defs/asset" }, "contains": { "required": ["role"], "properties": { "role": { "const": "concept" } } }, "minContains": 0, "maxContains": 1 },
+        "generation": { "$ref": "#/$defs/generation" },
         "ancestors": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
         "splitBase": { "$ref": "#/$defs/id" },
         "versions": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/edit",
-            "required": ["created", "shotID", "number"],
+            "required": ["created", "shotID", "number", "title"],
             "properties": {
               "created": { "type": "string" },
               "shotID": { "$ref": "#/$defs/id" },
@@ -94,6 +99,20 @@
             }
           }
         }
+      }
+    },
+    "generation": {
+      "type": "object",
+      "description": "How to produce the scene's clip. Nothing here approves spending: the director does it in Shepherdr, which keeps the approval outside this file.",
+      "required": ["provider"],
+      "properties": {
+        "provider": { "type": "string", "description": "A provider connected to the agent, or Blender for a local render." },
+        "model": { "type": "string" },
+        "prompt": { "type": "string" },
+        "estimate": { "type": "string", "description": "Price of one run with its unit, such as 35 credits." },
+        "sent": { "type": "string", "description": "When the approved run went to the agent. ISO 8601." },
+        "done": { "type": "string", "description": "When the agent put the result in the scene." },
+        "problem": { "type": "string", "description": "Why the run failed." }
       }
     },
     "position": { "enum": ["bottom", "center", "top"] },
@@ -110,7 +129,7 @@
     },
     "review": {
       "type": "object",
-      "required": ["id", "created", "author", "text", "time", "replies"],
+      "required": ["id", "text", "time"],
       "anyOf": [
         { "required": ["source"] },
         { "required": ["shotID", "sceneNumber", "sceneTime", "cutID", "view"], "anyOf": [{ "required": ["cutTime"] }, { "required": ["versionID"] }] }
@@ -131,7 +150,24 @@
         "cutTime": { "$ref": "#/$defs/time" },
         "cutID": { "$ref": "#/$defs/digest" },
         "frameSHA256": { "$ref": "#/$defs/digest" },
-        "resolved": { "type": "string" },
+        "wholeScene": { "type": "boolean", "description": "About the scene, not one moment of it." },
+        "sent": { "type": "string", "description": "When an agent received the review. ISO 8601." },
+        "done": { "type": "string", "description": "Written by the agent when the work is ready to validate." },
+        "blocked": { "type": "string", "description": "Written by the agent when it can't do the work. The reason is its last reply." },
+        "resolved": { "type": "string", "description": "When the director accepted the result. Agents never write it." },
+        "comments": {
+          "type": "array",
+          "description": "What the director added when returning the result.",
+          "items": {
+            "type": "object",
+            "required": ["created", "author", "text"],
+            "properties": {
+              "created": { "type": "string" },
+              "author": { "type": "string" },
+              "text": { "type": "string", "minLength": 1, "maxLength": 16384 }
+            }
+          }
+        },
         "region": {
           "type": "object",
           "required": ["x", "y", "width", "height", "imageWidth", "imageHeight"],
@@ -156,6 +192,7 @@
         },
         "replies": {
           "type": "array",
+          "default": [],
           "items": {
             "type": "object",
             "required": ["projectID", "reviewID", "message"],

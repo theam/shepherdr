@@ -98,7 +98,7 @@ done_test() { passed=$((passed + 1)); }
 setup version
 run version
 expect_status 0
-expect_output "shepherdr 12 (protocol 1)"
+expect_output "shepherdr 13 (protocol 1)"
 run help
 expect_output "shepherdr spawn [options]"
 expect_output "shepherdr storyboard new [--title NAME]"
@@ -113,6 +113,10 @@ for skill in shepherdr-storyboard-new shepherdr-storyboard-import; do
     expect_output "storyboard.json"
     expect_output "--presentation"
 done
+run skill shepherdr-storyboard-review
+expect_status 0
+expect_output "name: shepherdr-storyboard-review"
+expect_output "storyboard done ID"
 run skill ../not-a-skill
 expect_status 2
 run frobnicate
@@ -221,6 +225,80 @@ assert [s["number"] for s in scenes] == ["s02", "s100"]
 assert all(not s["takes"] and "selectedID" not in s for s in scenes)
 assert [a["path"] for s in scenes for a in s["assets"]] == ["S02.blend", "S02.md", "S100.py"]
 PY
+    done_test
+
+    setup storyboard_reviews
+    project="$home/work dir"
+    board="$project/storyboard.json"
+    mkdir -p "$project/renders" "$project/.hidden"
+    touch "$project/renders/new.mp4" "$project/renders/run.mp4" "$project/plate.png" "$project/.hidden/x.mp4" "$home/outside.mp4"
+    ln -s "$home/outside.mp4" "$project/link.mp4"
+    cat >"$board" <<'JSON'
+{"schema":"shepherdr.storyboard/1","id":"film","custom":{"kept":true},"lyrics":[],
+ "scenes":[{"id":"one","number":"s01","title":"Opening","notes":"","duration":{"value":4,"timescale":1},"takes":[{"id":"old","path":"old.mp4","label":"","inPoint":{"value":0,"timescale":1}}],"selectedID":"old","ancestors":["zero"]},
+  {"id":"two","number":"s02","title":"Más luz","notes":"","duration":{"value":2,"timescale":1},"takes":[],"generation":{"provider":"Acme","model":"v2","estimate":"3 credits"}}],
+ "reviews":[{"id":"r1","created":"","author":"Director","text":"Warmer","shotID":"zero","sceneNumber":"s01","sceneTime":{"value":0,"timescale":1},"time":{"value":0,"timescale":1},"cutTime":{"value":0,"timescale":1},"cutID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"scene","replies":[],"sent":"2026-01-01T00:00:00Z","comments":[{"created":"","author":"Director","text":"Still cold"}]},
+  {"id":"r2","created":"","author":"Director","text":"Later","shotID":"two","sceneNumber":"s02","sceneTime":{"value":0,"timescale":1},"time":{"value":0,"timescale":1},"cutTime":{"value":0,"timescale":1},"cutID":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","view":"scene","replies":[]}]}
+JSON
+    run_outside storyboard reviews
+    expect_status 0
+    expect_output '"request": "Warmer"'
+    expect_output '"Still cold"'
+    expect_output '"one"'
+    case $output in *Later*) problem "listed a review that wasn't sent" ;; esac
+    cp "$board" "$home/original"
+    for bad in .hidden/x.mp4 link.mp4 ../../outside.mp4 missing.mp4 renders; do
+        run_outside storyboard take s01 "$bad"
+        [ "$status" -ne 0 ] || problem "accepted $bad"
+    done
+    run_outside storyboard generated s02 renders/run.mp4
+    [ "$status" -ne 0 ] || problem "reported a run nobody approved"
+    run_outside storyboard done nobody --message x
+    [ "$status" -ne 0 ] || problem "answered an unknown review"
+    cmp -s "$home/original" "$board" || problem "a refused command changed the board"
+    run_outside storyboard take S01 renders/new.mp4 --label 'Warm' --start 0.5
+    expect_status 0
+    run_outside storyboard asset two plate.png --role concept
+    expect_status 0
+    run_outside storyboard method s02 --prompt 'Lluvia'
+    expect_status 0
+    run_outside storyboard done r1 --message 'Más cálido' --file renders/new.mp4
+    expect_status 0
+    run_outside storyboard blocked r2 --message 'No plate'
+    expect_status 0
+    output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","estimate":"3 credits"}]}]}' |
+        HOME="$home" "$shell" "$cli" storyboard providers 2>&1)
+    status=$?
+    expect_status 0
+    python3 -I -S -B - "$project" <<'PY' || problem "unexpected review results"
+import json, sys
+board = json.load(open(sys.argv[1] + "/storyboard.json"))
+assert board["custom"] == {"kept": True}
+one, two = board["scenes"]
+assert [t["path"] for t in one["takes"]] == ["old.mp4", "renders/new.mp4"] and one["selectedID"] == one["takes"][1]["id"]
+assert one["versions"][0]["take"]["id"] == "old" and one["takes"][1]["inPoint"] == {"value": 500, "timescale": 1000}
+assert two["assets"][0]["role"] == "concept" and two["generation"] == {"provider": "Acme", "model": "v2", "estimate": "3 credits", "prompt": "Lluvia"}
+a, b = board["reviews"]
+assert a["done"] and a["replies"][0]["message"] == "Más cálido" and len(a["replies"][0]["sha256"]) == 64 and "resolved" not in a
+assert b["blocked"] and "done" not in b
+tools = json.load(open(sys.argv[1] + "/storyboard/providers.json"))
+assert tools["providers"] == [{"name": "Acme", "models": [{"id": "v2", "estimate": "3 credits"}]}]
+PY
+    # A batch that was sent can be reported once.
+    python3 -I -S -B - "$board" <<'PY'
+import json, sys
+board = json.load(open(sys.argv[1]))
+board["scenes"][1]["generation"]["sent"] = "2026-01-01T00:00:00Z"
+json.dump(board, open(sys.argv[1], "w"))
+PY
+    run_outside storyboard method s02 --model v3
+    [ "$status" -ne 0 ] || problem "changed a run under way"
+    run_outside storyboard generated s02 renders/run.mp4
+    expect_status 0
+    run_outside storyboard generated s02 renders/run.mp4
+    [ "$status" -ne 0 ] || problem "reported the same run twice"
+    [ ! -s "$log" ] || problem "storyboard contacted Herdr"
+    expect_no_letter
     done_test
 
     setup storyboard_existing

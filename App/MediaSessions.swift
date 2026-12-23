@@ -16,7 +16,21 @@ struct StoryboardOpening: Identifiable {
 @MainActor @Observable
 final class MediaSessions {
     private let batchDefaults: UserDefaults?
-    init(batchDefaults: UserDefaults? = nil) { self.batchDefaults = batchDefaults }
+    private let support: URL?
+    init(batchDefaults: UserDefaults? = nil, support: URL? = nil) {
+        self.batchDefaults = batchDefaults
+        self.support = support
+    }
+
+    /// Each copy of the app keeps its own history, like its other state.
+    static var supportFolder: URL {
+        // Without an app bundle this is a test run. It must not write among the user's own files.
+        guard let id = Bundle.main.bundleIdentifier else {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("Shepherdr-Storyboards", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(id, isDirectory: true).appendingPathComponent("Storyboards", isDirectory: true)
+    }
     let discovery = StoryboardDiscovery()
     var detected = Set<String>()
     private(set) var connecting = Set<URL>()
@@ -32,7 +46,7 @@ final class MediaSessions {
         recent.removeAll { $0 == root }
         recent.append(root)
         if let studio = editors[root] { return studio }
-        let studio = MediaStudio(batchDefaults: batchDefaults)
+        let studio = MediaStudio(batchDefaults: batchDefaults, support: support)
         editors[root] = studio
         return studio
     }
@@ -225,7 +239,7 @@ extension AppModel {
     func toggleSlopcore(_ id: Agent.ID) {
         guard mediaSessions.preparation == nil, mediaSessions.activating == nil else { return }
         if let row = row(for: id), mediaSessions.studio(for: row) != nil { leaveSlopcore(id); return }
-        toggleStoryboardPanel(.scenes, for: id)
+        toggleStoryboardPanel(.storyboard, for: id)
     }
 
     /// The rail opens either destination directly. Recheck the file and the exact
@@ -246,7 +260,7 @@ extension AppModel {
         }
     }
 
-    private func activateSlopcore(_ target: MediaRecipient, panel: SessionPanel = .scenes) {
+    private func activateSlopcore(_ target: MediaRecipient, panel: SessionPanel = .storyboard) {
         guard mediaSessions.activating == nil else { return }
         let workspace = workspace(for: target.id)
         workspace.openingStoryboard = panel
@@ -268,7 +282,7 @@ extension AppModel {
             }
             let studio = mediaSessions.editor(at: root)
             if studio.busy != nil { await studio.waitForJob() }
-            studio.checkDisk()
+            await studio.follow()
             let reload = !studio.hasStoryboard || (studio.diskChanged && !studio.hasUnsavedWork)
             if reload {
                 guard !studio.hasUnsavedWork else {
@@ -431,7 +445,7 @@ extension AppModel {
                 activateMediaAgent(target)
             }
         }
-        for studio in mediaSessions.editors.values where !studio.pendingReviews.isEmpty {
+        for studio in mediaSessions.editors.values where studio.isSending {
             studio.deliverPending(through: cluster)
         }
     }

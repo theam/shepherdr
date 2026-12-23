@@ -159,8 +159,8 @@ struct SessionContext {
 }
 
 enum SessionPanel: String, CaseIterable {
-    case browser = "Browser", files = "Files", scenes = "Scenes", preview = "Preview"
-    var isProduction: Bool { self == .scenes || self == .preview }
+    case browser = "Browser", files = "Files", storyboard = "Storyboard"
+    var isProduction: Bool { self == .storyboard }
 }
 
 /// What a session keeps while you work elsewhere, and across restarts: its prompt editor, its
@@ -392,7 +392,7 @@ final class AppModel {
     }
     /// The Compass agent, its page and its schedule.
     let compass = CompassController()
-    let mediaSessions = MediaSessions(batchDefaults: .standard)
+    let mediaSessions = MediaSessions(batchDefaults: .standard, support: MediaSessions.supportFolder)
     private(set) var history: [Agent.ID: [String]] = [:]
     /// Incremented to ask the visible prompt editor to take keyboard focus.
     var promptFocusRequest = 0

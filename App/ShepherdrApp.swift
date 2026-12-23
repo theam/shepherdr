@@ -103,19 +103,17 @@ struct ShepherdrApp: App {
                     Divider()
                     Button("Undo Cut Edit") { studio.undo() }.disabled(!studio.canUndo)
                     Button("Redo Cut Edit") { studio.redo() }.disabled(!studio.canRedo)
-                    Button("Scenes") {
-                        if let id = model.selectedID { studio.navigate(to: .scenes, in: model.workspace(for: id)) }
-                    }.disabled(studio.root == nil)
-                    Button("Preview") {
-                        if let id = model.selectedID { studio.navigate(to: .preview, in: model.workspace(for: id)) }
+                    Button("Versions…") { studio.showsHistory = true }.disabled(studio.history == nil)
+                    Button(studio.isolatesScene ? "Play Everything" : "Play Only This Scene") {
+                        studio.isolateScene(!studio.isolatesScene)
                     }.disabled(!studio.hasCut)
                     Button("Show Original") {
-                        if let id = model.selectedID { model.workspace(for: id).show(.scenes) }
+                        if let id = model.selectedID { model.workspace(for: id).show(.storyboard) }
                         studio.showSource()
                     }
                         .disabled(!studio.canShowOriginal)
                     Button("Review Soundtrack Here…") {
-                        if let id = model.selectedID { model.workspace(for: id).show(.scenes) }
+                        if let id = model.selectedID { model.workspace(for: id).show(.storyboard) }
                         studio.showSource(soundtrack: true, review: true)
                     }
                         .disabled(!studio.hasMusicHere)

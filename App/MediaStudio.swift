@@ -18,9 +18,18 @@ final class MediaTerminationGuard: NSObject, NSApplicationDelegate {
                 alert.runModal()
                 return .terminateCancel
             }
-            if !studio.confirmDiscard() { return .terminateCancel }
         }
-        return model.confirmClosingDocuments() ? .terminateNow : .terminateCancel
+        guard model.mediaSessions.editors.values.contains(where: \.isDirty) else { return leave(model) ? .terminateNow : .terminateCancel }
+        // The last edit may still be waiting for its automatic save.
+        Task {
+            for studio in model.mediaSessions.editors.values { await studio.flush() }
+            sender.reply(toApplicationShouldTerminate: leave(model))
+        }
+        return .terminateLater
+    }
+
+    private func leave(_ model: AppModel) -> Bool {
+        model.mediaSessions.editors.values.allSatisfy { $0.confirmDiscard() } && model.confirmClosingDocuments()
     }
 }
 
@@ -28,8 +37,7 @@ final class MediaTerminationGuard: NSObject, NSApplicationDelegate {
 /// when Shepherdr launches. Only an explicit Open binds this window to a local folder.
 @MainActor @Observable
 final class MediaStudio {
-    enum Rail: String, CaseIterable { case board = "Board", assets = "Library", reviews = "Reviews" }
-    enum Inspector: String, CaseIterable { case edit = "Scene", notes = "Review" }
+    enum Inspector: String, CaseIterable { case scene = "Scene", reviews = "All reviews" }
     enum Surface { case storyboard, scene, finalCut, source }
     private(set) var surface = Surface.storyboard
     private(set) var previous: MediaSceneVersion?
@@ -48,56 +56,106 @@ final class MediaStudio {
     private(set) var project = MediaProject()
     private(set) var timeline = MediaTimeline([])
     private(set) var revision: String?
-    private(set) var isDirty = false
+    private(set) var isDirty = false {
+        didSet { if isDirty { scheduleSave() } }
+    }
+    /// The file differs from what is on screen. Shepherdr reads it in at once, unless it can't.
     private(set) var diskChanged = false
+    /// Why the file on disk can't come in: it's missing, invalid or another project.
+    private(set) var diskProblem: String?
+    /// The last document the editor and the disk shared, the base of every merge.
+    @ObservationIgnored private var document: Data?
+    @ObservationIgnored private var failedStamp: MediaFiles.Stamp??
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var gate: Task<Void, Never>?
+    @ObservationIgnored private var watcher: FolderWatcher?
+    @ObservationIgnored private var lastFileEvent = Date.distantPast
+    @ObservationIgnored private var filesTask: Task<Void, Never>?
+    @ObservationIgnored private var providersStamp: MediaFiles.Stamp?
+    private let autosave: Duration?
+    private let support: URL?
+    private(set) var history: MediaHistory?
+    private(set) var providers: MediaProviders?
     private(set) var inbox: MediaRepository.Inbox?
     private(set) var busy: String?
     var message: String?
     var problem: String?
-    var rail = Rail.board
-    var inspector = Inspector.edit
+    var showsLibrary = false
+    var showsHistory = false
+    var inspector = Inspector.scene
     var showsInspector = true
-    var showsPreviewReviews = false
     var recipient: MediaRecipient? {
         didSet {
             // A queued note is consent to prompt one session only. Changing the link
             // leaves the saved review for the director to send explicitly.
-            if recipient != oldValue && !pendingReviews.isEmpty { cancelPendingReviews() }
+            if recipient != oldValue && isSending { cancelPendingReviews() }
         }
     }
-    /// Draft membership never authorizes delivery. A dispatch freezes both its
-    /// contents and its recipient, even if another batch is assembled meanwhile.
+    /// A dispatch freezes its contents and its recipient. Notes written later wait for the next.
     private struct Delivery {
-        let id = UUID()
-        let notes: [MediaReview]
+        let batch: MediaBatch
         let target: MediaRecipient
         let prompt: String
     }
     private var queue: [Delivery] = []
-    var pendingReviews: [MediaReview] { queue.flatMap(\.notes) }
+    var isSending: Bool { !queue.isEmpty }
+    var pendingReviews: [MediaReview] { queue.flatMap(\.batch.reviews) }
     private let batchDefaults: UserDefaults?
-    private var draftKey: String? {
-        guard let root else { return nil }
-        return "reviewBatch.v1." + MediaFiles.hash(Data((root.path + "\0" + project.id).utf8))
+
+    /// - Parameters:
+    ///   - support: where to keep the history of each storyboard. None without it.
+    ///   - autosave: how long an edit waits before it's written. nil saves only on request.
+    init(batchDefaults: UserDefaults? = nil, support: URL? = nil, autosave: Duration? = .milliseconds(400)) {
+        self.batchDefaults = batchDefaults
+        self.support = support
+        self.autosave = autosave
     }
 
-    init(batchDefaults: UserDefaults? = nil) { self.batchDefaults = batchDefaults }
+    /// Everything the director wrote and no agent has yet.
+    var nextReviews: [MediaReview] {
+        let queued = Set(pendingReviews.map(\.id))
+        return project.reviews.filter { $0.stage == .pending && !queued.contains($0.id) }
+    }
+    var nextScenes: [MediaShot] {
+        let queued = Set(queue.flatMap(\.batch.generations).map(\.id))
+        return project.shots.filter { isApproved($0) && !queued.contains($0.id) }
+    }
+    var batchCount: Int { nextReviews.count + nextScenes.count }
 
-    /// Only the order of selected IDs is local. The text and evidence come from
-    /// the storyboard. Neither a recipient nor permission to send can be restored.
-    private(set) var stagedReviews: [MediaReview] = [] {
+    /// Scene ID to the exact terms the director approved. Kept on this Mac, out of reach of
+    /// anything that edits the storyboard. Different terms need a new approval.
+    private(set) var approvals: [String: String] = [:] {
         didSet {
-            guard let batchDefaults, let draftKey else { return }
-            if stagedReviews.isEmpty { batchDefaults.removeObject(forKey: draftKey) }
-            else { batchDefaults.set(stagedReviews.map(\.id), forKey: draftKey) }
+            guard let batchDefaults, let approvalKey else { return }
+            if approvals.isEmpty { batchDefaults.removeObject(forKey: approvalKey) }
+            else { batchDefaults.set(approvals, forKey: approvalKey) }
         }
     }
-
-    private func restoreSelection(_ ids: [String]?) {
-        let selected = ids ?? draftKey.flatMap { batchDefaults?.stringArray(forKey: $0) } ?? []
-        var available = Dictionary(uniqueKeysWithValues: project.reviews.filter { $0.resolved == nil }.map { ($0.id, $0) })
-        stagedReviews = selected.compactMap { available.removeValue(forKey: $0) }
+    private var approvalKey: String? {
+        guard let root else { return nil }
+        return "generationApprovals.v1." + MediaFiles.hash(Data((root.path + "\0" + project.id).utf8))
     }
+
+    func isApproved(_ shot: MediaShot) -> Bool {
+        guard let terms = shot.generationFingerprint else { return false }
+        return approvals[shot.id] == terms && shot.generation?.isRunning == false
+    }
+
+    func setGeneration(_ generation: MediaGeneration?, for id: String) {
+        guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        var next = project
+        next.shots[index].generation = generation
+        apply(next, selecting: shotID)
+    }
+
+    /// The only place that authorizes a run. One approval pays for one attempt.
+    func approve(_ shot: MediaShot) {
+        guard let current = project.shots.first(where: { $0.id == shot.id }), current.generation?.isRunning == false,
+              current.generationFingerprint == shot.generationFingerprint else { return }
+        approvals[shot.id] = shot.generationFingerprint
+    }
+
+    func revoke(_ shot: MediaShot) { approvals[shot.id] = nil }
     @ObservationIgnored private var lastDelivery = Date.distantPast
     var search = ""
     /// Consumed by the active session. A shared production never owns a
@@ -118,10 +176,12 @@ final class MediaStudio {
 
     var shot: MediaShot? { project.shots.first { $0.id == shotID } }
     var review: MediaReview? { project.reviews.first { $0.id == reviewID } }
+    /// Before the first storyboard any file on disk is someone else's. Afterwards edits merge.
+    var isBlocked: Bool { document == nil ? diskChanged : diskProblem != nil }
     var hasCut: Bool { !project.shots.isEmpty || project.soundtrack != nil }
     var hasStoryboard: Bool { revision != nil }
-    var hasUnsavedWork: Bool { isDirty || noteDraft != nil || editingShot != nil || dividing != nil || !pendingReviews.isEmpty }
-    var canSave: Bool { root != nil && !requestedStoryboard && busy == nil && (isDirty || (revision == nil && hasCut)) && !diskChanged }
+    var hasUnsavedWork: Bool { isDirty || noteDraft != nil || editingShot != nil || dividing != nil || isSending }
+    var canSave: Bool { root != nil && !requestedStoryboard && busy == nil && (isDirty || (revision == nil && hasCut)) && diskProblem == nil }
 
     /// An agent can also publish the first board directly from its terminal. On
     /// explicit re-entry, follow it only if the director is still on the empty setup.
@@ -148,7 +208,10 @@ final class MediaStudio {
             defer { busy = nil; job = nil }
             do { try await operation() }
             catch is CancellationError {}
-            catch { problem = error.localizedDescription }
+            catch {
+                problem = error.localizedDescription
+                checkDisk()
+            }
         }
     }
 
@@ -157,12 +220,12 @@ final class MediaStudio {
     func confirmDiscard() -> Bool {
         guard hasUnsavedWork else { return true }
         let alert = NSAlert()
-        alert.messageText = pendingReviews.isEmpty ? "Discard unsaved edits to \(root?.lastPathComponent ?? "this storyboard")?" :
+        alert.messageText = !isSending ? "Discard unsaved edits to \(root?.lastPathComponent ?? "this storyboard")?" :
             "Stop waiting to send feedback for \(root?.lastPathComponent ?? "this storyboard")?"
-        alert.informativeText = pendingReviews.isEmpty ? "Cancel to save the project first. Source files are never changed." :
+        alert.informativeText = !isSending ? "Cancel to save the project first. Source files are never changed." :
             "Queued feedback stays in Reviews. Leaving this project stops delivery and discards any unsaved edits."
         alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: pendingReviews.isEmpty ? "Discard" : "Stop and Leave")
+        alert.addButton(withTitle: !isSending ? "Discard" : "Stop and Leave")
         return alert.runModal() == .alertSecondButtonReturn
     }
 
@@ -188,13 +251,20 @@ final class MediaStudio {
             try initial.validate()
             let proposals = inspecting ? nil : await repo.inbox(for: initial)
             playback.reset()
-            if !pendingReviews.isEmpty { cancelPendingReviews() }
-            let selected = root == repo.root && project.id == initial.id ? stagedReviews.map(\.id) : nil
+            if isSending { cancelPendingReviews() }
             repository = repo
             documentRequest = nil
             catalog = listing
             project = initial
-            restoreSelection(selected)
+            approvals = approvalKey.flatMap { batchDefaults?.dictionary(forKey: $0) as? [String: String] } ?? [:]
+            document = snapshot?.document
+            diskProblem = nil
+            failedStamp = nil
+            providers = inspecting ? nil : await repo.providers()
+            providersStamp = MediaFiles.Stamp(repo.root.appendingPathComponent(MediaProviders.path))
+            watcher = nil
+            history = nil
+            if let snapshot { await startHistory(of: snapshot.document) }
             creationMode = initial.settings.playback
             timeline = MediaTimeline(initial.shots)
             revision = snapshot?.revision
@@ -212,15 +282,14 @@ final class MediaStudio {
             editingShot = nil
             origin = nil
             recipient = session.flatMap { MediaRecipient($0, root: repo.root) }
-            showsPreviewReviews = false
             search = ""
-            inspector = .edit
+            inspector = .scene
             assetGeneration += 1
             if let file {
-                rail = .assets
+                showsLibrary = true
                 openAsset(file)
             } else {
-                rail = inspecting ? .assets : .board
+                showsLibrary = inspecting
                 surface = .storyboard
             }
             previous = nil
@@ -276,25 +345,150 @@ final class MediaStudio {
         playback.checkSources()
     }
 
-    /// Only while the workspace is visible. The inbox directory timestamp catches atomic
-    /// publications. Refresh also discovers in-place changes and newly rendered files.
+    private var isComposing: Bool { noteDraft != nil || editingShot != nil || dividing != nil }
+
+    /// Bring in whatever changed on disk, from an agent or any other program. The director's
+    /// unsaved edits are merged by scene, never dropped.
+    func follow() async {
+        guard busy == nil, !requestedStoryboard, let repository, document != nil else { return }
+        checkDisk()
+        guard !isComposing else { return }
+        let stamp = MediaFiles.Stamp(repository.root.appendingPathComponent(MediaRepository.path))
+        if diskChanged, failedStamp != .some(stamp) {
+            do { try await persist(writing: isDirty) }
+            catch { await report(error, at: stamp) }
+        }
+        if isDirty, autosave != nil, saveTask == nil { await flush() }
+        let tools = MediaFiles.Stamp(repository.root.appendingPathComponent(MediaProviders.path))
+        if tools != providersStamp {
+            providersStamp = tools
+            providers = await repository.providers()
+        }
+        await collectReplies()
+        refreshStaleMedia()
+    }
+
+    /// Wait until a render stops growing before showing it.
+    private func refreshStaleMedia() {
+        guard busy == nil, !isComposing, let root, !playback.playing, Date().timeIntervalSince(lastFileEvent) > 1.2 else { return }
+        if playback.isCut, playback.stale, !playback.building, playback.cutProblem == nil { rebuildPreview() }
+        else if surface == .source, let source = playback.a, source.take.sha256 == nil, source.url != nil, source.changed {
+            playback.open(source.take, in: root, at: playback.current)
+        }
+    }
+
+    private func watch() {
+        guard watcher == nil, let root, document != nil else { return }
+        watcher = FolderWatcher(root) { [weak self] paths in
+            guard let self, self.root == root else { return }
+            let own = root.path + "/storyboard"
+            if paths.contains(where: { !$0.hasPrefix(own) && !$0.dropFirst(root.path.count).contains("/.") }) { filesChanged() }
+            if paths.contains(where: { $0.hasPrefix(own) }) { Task { await self.follow() } }
+        }
+    }
+
+    private func filesChanged() {
+        lastFileEvent = Date()
+        guard filesTask == nil else { return }
+        filesTask = Task { [weak self] in
+            // Until the folder is quiet, and at most every few seconds during a long render.
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self else { return }
+                if Date().timeIntervalSince(lastFileEvent) > 0.6 { break }
+            }
+            guard let self else { return }
+            filesTask = nil
+            guard let repository, let listing = try? await repository.catalog(), repository === self.repository else { return }
+            catalog = listing
+            assetGeneration += 1
+        }
+    }
+
+    // MARK: History
+
+    private func startHistory(of document: Data) async {
+        guard let support, let root else { return }
+        let history = MediaHistory(folder: MediaHistory.folder(in: support, root: root, project: project.id))
+        self.history = history
+        // A document that differs from the last one seen changed while Shepherdr wasn't looking.
+        await remember(document, by: .outside)
+    }
+
+    private func remember(_ document: Data, by author: MediaHistory.Author) async {
+        do { try await history?.record(document, by: author) }
+        catch { problem = "Couldn’t keep this version in the history. \(error.localizedDescription)" }
+    }
+
+    /// Bring back the cut of an earlier version. Reviews are a conversation, so they stay.
+    func restore(_ entry: MediaHistory.Entry) {
+        guard let history else { return }
+        run("Restoring version") { [self] in
+            let old = try await history.load(entry)
+            var next = project
+            next.shots = old.shots
+            next.soundtrack = old.soundtrack
+            next.lyrics = old.lyrics
+            next.settings = old.settings
+            apply(next, selecting: old.shots.contains { $0.id == shotID } ? shotID : old.shots.first?.id)
+            message = "Restored the version from \(entry.date.formatted(date: .abbreviated, time: .shortened))"
+        }
+    }
+
+    /// Replace a missing or invalid file with what is on screen.
+    func rewriteStoryboard() {
+        guard let repository, let root, document != nil, diskProblem != nil else { return }
+        run("Restoring storyboard.json") { [self] in
+            let url = root.appendingPathComponent(MediaRepository.path)
+            if let broken = try? Data(contentsOf: url) { try await history?.setAside(broken) }
+            let revision = try await repository.overwrite(project)
+            guard let snapshot = try await repository.read(), snapshot.revision == revision else { throw MediaProblem("The file changed again. Check it and retry.") }
+            document = snapshot.document
+            self.revision = revision
+            diskStamp = snapshot.stamp
+            diskProblem = nil
+            failedStamp = nil
+            diskChanged = false
+            isDirty = false
+            await remember(snapshot.document, by: .director)
+        }
+    }
+
+    /// Only while the workspace is visible. The folder watcher makes most changes immediate.
+    /// This slower check covers whatever it misses, such as network volumes.
     func monitor() async {
+        watch()
+        defer { watcher = nil }
         while !Task.isCancelled {
             if busy == nil, let repo = repository {
                 checkDisk()
-                let url = repo.root.appendingPathComponent("storyboard/inbox")
-                let stamp = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-                if requestedStoryboard, diskChanged, !isDirty, noteDraft == nil, editingShot == nil, dividing == nil,
+                if requestedStoryboard, diskChanged, !isDirty, !isComposing,
                    (try? await repo.read()) != nil, requestedStoryboard, repository === repo, busy == nil, !isDirty {
                     let target = recipient
                     open(repo.root) { [weak self] in self?.recipient = target }
-                } else if stamp != inboxStamp {
-                    inboxStamp = stamp
-                    let incoming = await repo.inbox(for: project)
-                    if repository === repo { inbox = incoming }
+                } else {
+                    watch()
+                    await follow()
                 }
             }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        }
+    }
+
+    /// A reply file belongs to its review: attach it and ask the director to validate it.
+    private func collectReplies() async {
+        guard let repository, busy == nil else { return }
+        let folder = repository.root.appendingPathComponent("storyboard/inbox")
+        let stamp = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        guard stamp != inboxStamp else { return }
+        inboxStamp = stamp
+        let incoming = await repository.inbox(for: project)
+        guard repository === self.repository else { return }
+        inbox = incoming
+        let open = Set(project.reviews.filter { $0.stage == .sent }.map(\.id))
+        for item in incoming.proposals where item.reviewID.map(open.contains) == true && busy == nil && proposal == nil {
+            linkReply(item)
+            await waitForJob()
         }
     }
 
@@ -339,9 +533,46 @@ final class MediaStudio {
 
     func save() {
         guard canSave else { return }
+        saveTask?.cancel()
         run("Saving project") { [self] in
-            try await persist(project)
+            try await persist()
             message = "Saved · \(MediaRepository.path)"
+        }
+    }
+
+    private func scheduleSave() {
+        guard let autosave, document != nil else { return }
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: autosave) } catch { return }
+            self?.saveTask = nil
+            await self?.flush()
+        }
+    }
+
+    /// Write pending edits now, without blocking the editor.
+    func flush() async {
+        guard isDirty, document != nil, diskProblem == nil else { return }
+        do { try await persist() }
+        catch {
+            checkDisk()
+            await report(error, at: diskStampNow)
+        }
+    }
+
+    private var diskStampNow: MediaFiles.Stamp? {
+        root.flatMap { MediaFiles.Stamp($0.appendingPathComponent(MediaRepository.path)) }
+    }
+
+    /// A file that can't come in needs the director. Anything else, such as another writer
+    /// holding the lock, passes: `follow` tries again.
+    private func report(_ error: Error, at stamp: MediaFiles.Stamp?) async {
+        guard let repository else { return }
+        if let snapshot = try? await repository.read(), snapshot.project.id == project.id {
+            problem = error.localizedDescription
+        } else {
+            failedStamp = .some(stamp)
+            diskProblem = error.localizedDescription
         }
     }
 
@@ -351,26 +582,75 @@ final class MediaStudio {
         run("Creating storyboard") { [self] in
             var board = project
             board.settings.playback = creationMode
-            try await persist(board)
+            try await persist { $0 = board }
         }
     }
 
-    private func persist(_ snapshot: MediaProject, frame: Data? = nil) async throws {
-        guard let repository else { throw MediaProblem("Choose a media folder first.") }
-        do {
-            revision = try await repository.save(snapshot, replacing: revision, frame: frame)
-        } catch {
-            checkDisk()
-            throw error
+    /// One write at a time, each on top of the previous result.
+    private func serialized(_ operation: @escaping @MainActor () async throws -> Void) async throws {
+        let previous = gate
+        let task = Task {
+            await previous?.value
+            try await operation()
         }
-        project = snapshot
-        if !stagedReviews.isEmpty { restoreSelection(stagedReviews.map(\.id)) }
-        timeline = MediaTimeline(snapshot.shots)
-        isDirty = false
-        let latest = try? await repository.read()
-        diskChanged = latest?.revision != revision
-        if !diskChanged { diskStamp = latest?.stamp }
-        inbox = await repository.inbox(for: project)
+        gate = Task { _ = try? await task.value }
+        try await task.value
+    }
+
+    private func persist(frame: Data? = nil, writing: Bool = true,
+                         _ edit: @escaping @MainActor (inout MediaProject) throws -> Void = { _ in }) async throws {
+        try await serialized { [self] in
+            guard let repository else { throw MediaProblem("Choose a media folder first.") }
+            let original = project
+            var snapshot = original
+            try edit(&snapshot)
+            guard let base = document else {
+                _ = try await repository.save(snapshot, replacing: nil, frame: frame)
+                guard let saved = try await repository.read(), repository === self.repository else {
+                    throw MediaProblem("The new storyboard changed while saving. Open it again.")
+                }
+                document = saved.document
+                revision = saved.revision
+                diskStamp = saved.stamp
+                diskChanged = false
+                adopt(saved.project, outside: false)
+                isDirty = false
+                await startHistory(of: saved.document)
+                inbox = await repository.inbox(for: project)
+                return
+            }
+            if !writing && isDirty { return }
+            let result = try await repository.synchronize(snapshot, base: base, writing: writing, frame: frame)
+            guard repository === self.repository else { return }
+            // Something can be edited while the file is written. Put it on top of the result.
+            let untouched = project == original
+            let next = untouched ? result.project : MediaRepository.rebase(project, from: original, onto: result.project)
+            document = result.document
+            revision = result.revision
+            diskStamp = result.stamp
+            diskProblem = nil
+            failedStamp = nil
+            diskChanged = false
+            adopt(next, outside: result.outside != nil)
+            if writing { isDirty = !untouched }
+            if let mine = result.setAside {
+                await remember(mine, by: .director)
+                problem = "Your last edit didn’t fit the storyboard on disk. It’s in Versions."
+            }
+            if let outside = result.outside { await remember(outside, by: .outside) }
+            if result.document != result.outside { await remember(result.document, by: .director) }
+        }
+    }
+
+    /// Show a project that came through the disk. The previous cut stays one undo away.
+    private func adopt(_ next: MediaProject, outside: Bool) {
+        guard next != project else { return }
+        let selection = next.shots.contains { $0.id == shotID } ? shotID : next.shots.first?.id
+        apply(next, selecting: selection, record: true, outside: outside)
+        if let reviewID, !project.reviews.contains(where: { $0.id == reviewID }) { listReviews() }
+        guard outside else { return }
+        assetGeneration += 1
+        message = "Updated from disk"
     }
 
     func saveCopy() {
@@ -442,32 +722,50 @@ final class MediaStudio {
     /// same tab keeps its playhead, source comparison and review selection.
     func navigate(to panel: SessionPanel, in workspace: SessionWorkspace) {
         workspace.show(panel)
-        if panel == .preview, surface != .finalCut, hasCut {
-            showCut(at: .zero)
-        } else if panel == .scenes, surface == .finalCut || surface == .storyboard {
-            rail = .board
-            if let scene = activeSpan?.shot ?? shot ?? project.shots.first {
-                showScene(scene, at: scenePosition ?? .zero)
-            } else if surface != .storyboard { showBoard() }
-        }
+        if panel == .storyboard, surface == .storyboard { showCurrent() }
     }
 
-    func focusReview(_ note: MediaReview) {
-        // Keep the montaged picture on screen when the review still points to
-        // this exact cut. A superseded cut has no trustworthy playhead here.
-        if surface == .finalCut, note.cutID == project.cut.id, let position = note.cutTime {
-            if playback.canInspectCut { playback.seek(position) } else { showCut(at: position) }
-            reviewID = note.id
-            proposal = nil
-            showsPreviewReviews = true
-        } else if surface == .scene, note.view == .scene, note.shotID == shotID,
-                  note.cutID == project.cut.id, let time = note.sceneTime, let shot {
-            showScene(shot, at: time)
-            reviewID = note.id
-            inspector = .notes
+    /// Start from the whole cut. Scope narrows it to one scene.
+    func showCurrent() {
+        if hasCut { showCut(at: selectedSpan.flatMap { MediaPreview.position(in: $0) } ?? .zero) }
+    }
+
+    var isolatesScene: Bool { surface == .scene }
+
+    /// Switch between playing everything and playing one scene, at the same picture.
+    func isolateScene(_ isolated: Bool) {
+        if isolated {
+            guard let scene = activeSpan?.shot ?? shot else { return }
+            showScene(scene, at: surface == .source ? .zero : scenePosition ?? .zero)
+        } else { showCut() }
+    }
+
+    /// A thumbnail moves the playhead, or changes scene while one is isolated.
+    func choose(_ span: MediaTimeline.Span, near point: MediaTime? = nil) {
+        if surface == .scene {
+            let local = point.map { MediaTime(max(.zero, $0.cmTime - span.start.cmTime)) }
+            showScene(span.shot, at: local ?? .zero)
         } else {
-            showReview(note)
+            shotID = span.id
+            goTo(span, near: point)
         }
+        inspector = .scene
+    }
+
+    func stepScene(_ delta: Int) {
+        guard busy == nil, let index = timeline.spans.firstIndex(where: { $0.id == (activeSpan?.id ?? shotID) }),
+              timeline.spans.indices.contains(index + delta) else { return }
+        choose(timeline.spans[index + delta])
+    }
+
+    /// Open a review where its scene is now, so the director judges the current result.
+    /// The original moment stays available from the review.
+    func focusReview(_ note: MediaReview) {
+        guard let place = place(of: note) else { showReview(note); return }
+        if surface == .scene, let span = place.span { showScene(span.shot, at: place.local) }
+        else { showCut(at: place.position) }
+        reviewID = note.id
+        showsInspector = true
     }
 
     func listReviews() { reviewID = nil; proposal = nil }
@@ -477,8 +775,8 @@ final class MediaStudio {
         shotID = shot.id
         surface = .source
         clearReview()
-        inspector = .edit
-        playback.open(take ?? shot.selected ?? shot.takes.first, in: root)
+        inspector = .scene
+        playback.open(take ?? shot.picture ?? shot.takes.first, in: root)
     }
 
     func openAsset(_ path: String) {
@@ -493,7 +791,7 @@ final class MediaStudio {
         guard let root else { return }
         clearReview()
         surface = .source
-        inspector = .edit
+        inspector = .scene
         playback.open(take, in: root)
     }
 
@@ -528,8 +826,7 @@ final class MediaStudio {
         playback.open(nil, in: root)
         clearReview()
         surface = .storyboard
-        rail = .board
-        inspector = .edit
+        inspector = .scene
         if shot == nil { shotID = project.shots.first?.id }
     }
 
@@ -538,7 +835,7 @@ final class MediaStudio {
         clearReview()
         shotID = scene.id
         surface = .scene
-        inspector = .edit
+        inspector = .scene
         previous = version
         var item = span.shot
         if let version {
@@ -580,7 +877,7 @@ final class MediaStudio {
         }
         clearReview()
         surface = .finalCut
-        inspector = .edit
+        inspector = .scene
         playback.cut(project, root: root, at: time ?? .zero, rebuild: rebuild)
     }
 
@@ -600,7 +897,7 @@ final class MediaStudio {
 
     private var picture: MediaTake? {
         if let previous { return previous.take }
-        return activeSpan?.shot.selected
+        return activeSpan?.shot.picture
     }
     var hasPictureHere: Bool {
         guard playback.canInspectCut, let preview = playback.preview else { return false }
@@ -696,7 +993,7 @@ final class MediaStudio {
     var sourceUsages: [Usage] {
         guard surface == .source, let source = playback.a, source.error == nil else { return [] }
         return timeline.spans.compactMap { span in
-            guard let take = span.shot.selected, take.path == source.take.path else { return nil }
+            guard let take = span.shot.picture, take.path == source.take.path else { return nil }
             if let pin = take.sha256, let actual = source.verifiedSHA256, pin != actual { return nil }
             return Usage(span: span, start: take.inPoint, end: MediaTime(take.inPoint.cmTime + span.shot.duration.cmTime))
         }
@@ -734,7 +1031,7 @@ final class MediaStudio {
         shotID = useMusic ? nil : activeSpan?.id
         clearReview()
         surface = .source
-        inspector = .edit
+        inspector = .scene
         let cut = project.cut.id
         playback.open(take, in: root, at: point) { [weak self] in
             guard let self, let time else { return }
@@ -759,9 +1056,7 @@ final class MediaStudio {
             problem = "This review refers to an earlier edit. Its original time is in Review."
         }
         reviewID = note.id
-        inspector = .notes
         showsInspector = true
-        if surface == .finalCut { showsPreviewReviews = true }
     }
 
     func showEvidence(_ note: MediaReview) {
@@ -798,7 +1093,6 @@ final class MediaStudio {
             else if let shot { playback.open(shot.selected, in: root, at: item.time) }
         }
         proposal = item
-        inspector = .notes
         showsInspector = true
     }
 
@@ -837,13 +1131,15 @@ final class MediaStudio {
         }
     }
 
-    private func apply(_ change: MediaProject, selecting id: String?, record: Bool = true) {
+    private func apply(_ change: MediaProject, selecting id: String?, record: Bool = true, outside: Bool? = nil) {
         var updated = change
         updated.assignSceneNumbers()
         if record {
             let originals = Dictionary(uniqueKeysWithValues: project.shots.map { ($0.id, $0) })
             for i in updated.shots.indices {
-                if let original = originals[updated.shots[i].id] {
+                // An agent that kept the previous edit itself has nothing to add.
+                if let original = originals[updated.shots[i].id], outside != false,
+                   updated.shots[i].versions == original.versions {
                     updated.shots[i].recordEdit(from: original)
                 }
             }
@@ -853,7 +1149,9 @@ final class MediaStudio {
         let needsTransport = surface == .finalCut &&
             (updated.settings.playback != project.settings.playback || updated.shots.map(\.advance) != project.shots.map(\.advance))
         let needsPreview = playback.isCut && (updated.cut != project.cut || needsTransport)
-        if record {
+        let edited = updated.shots != project.shots || updated.soundtrack != project.soundtrack ||
+            updated.settings != project.settings || updated.lyrics != project.lyrics
+        if record && edited {
             undoStack.append(edit)
             if undoStack.count > 40 { undoStack.removeFirst() }
             redoStack = []
@@ -862,9 +1160,12 @@ final class MediaStudio {
         timeline = MediaTimeline(project.shots)
         // A manual edit takes precedence over an outstanding first-board request.
         storyboardAuthor = nil
-        isDirty = true
+        if outside == nil { isDirty = true }
         shotID = id
-        message = nil
+        if outside == nil { message = nil }
+        // Following the disk must not close the review someone is reading.
+        let reading = (reviewID, proposal)
+        defer { if outside != nil { (reviewID, proposal) = reading } }
         if needsPreview {
             if surface == .scene, let shot {
                 showScene(shot, at: previous == nil ? playback.current : .zero)
@@ -910,7 +1211,6 @@ final class MediaStudio {
         if let index = next.shots.firstIndex(where: { $0.id == updated.id }) { next.shots[index] = updated }
         else { next.shots.append(updated) }
         apply(next, selecting: updated.id)
-        rail = .board
         if surface == .source, let shot { select(shot) }
     }
 
@@ -961,17 +1261,18 @@ final class MediaStudio {
         } catch { problem = error.localizedDescription }
     }
 
-    func chooseReferences(for scene: MediaShot) {
+    func chooseReferences(for scene: MediaShot, as role: MediaReference.Role? = nil) {
         guard let root else { return }
         let panel = NSOpenPanel()
         panel.directoryURL = root
-        panel.allowsMultipleSelection = true
+        panel.allowsMultipleSelection = role != .concept
+        if role == .concept || role == .frame { panel.allowedContentTypes = [.image] }
         panel.prompt = "Link to \(scene.code)"
         panel.message = "Choose files inside this project. Links leave the files in place."
-        if panel.runModal() == .OK { linkReferences(panel.urls, to: scene.id) }
+        if panel.runModal() == .OK { linkReferences(panel.urls, to: scene.id, as: role) }
     }
 
-    func linkReferences(_ urls: [URL], to id: String) {
+    func linkReferences(_ urls: [URL], to id: String, as role: MediaReference.Role? = nil) {
         guard busy == nil, let root, let i = project.shots.firstIndex(where: { $0.id == id }) else { return }
         var next = project
         var refs = next.shots[i].assets ?? []
@@ -981,10 +1282,19 @@ final class MediaStudio {
                 return
             }
             if !refs.contains(where: { $0.path == path }) { refs.append(MediaReference(path: path)) }
+            next.shots[i].assets = refs
+            if let role, let item = refs.first(where: { $0.path == path }) { next.shots[i].assign(role, to: item.id) }
+            refs = next.shots[i].assets ?? []
         }
-        guard refs.count != (project.shots[i].assets ?? []).count else { return }
-        next.shots[i].assets = refs
+        guard refs != project.shots[i].assets ?? [] else { return }
         apply(next, selecting: id)
+    }
+
+    func assign(_ role: MediaReference.Role, to ref: MediaReference, in scene: MediaShot) {
+        guard busy == nil, let i = project.shots.firstIndex(where: { $0.id == scene.id }) else { return }
+        var next = project
+        next.shots[i].assign(role, to: ref.id)
+        apply(next, selecting: scene.id)
     }
 
     func unlink(_ ref: MediaReference, from scene: MediaShot) {
@@ -1062,8 +1372,7 @@ final class MediaStudio {
                 let item = MediaShot(number: next.nextSceneNumber, title: take.name, duration: duration, takes: [take], selectedID: take.id)
                 next.shots.append(item)
                 apply(next, selecting: item.id)
-                rail = .board
-                if let shot { select(shot) }
+                        if let shot { select(shot) }
                 return
             }
             guard let index = next.shots.firstIndex(where: { $0.id == selection }) else {
@@ -1110,49 +1419,98 @@ final class MediaStudio {
 
     // MARK: Review
 
+    /// Where a review is in the current cut. Its own clock is the source, so the mark follows
+    /// a trim, a split or a reorder. When the picture was replaced, it stays at the same
+    /// moment of the scene and `exact` is false.
+    struct Place {
+        let span: MediaTimeline.Span?
+        let local: MediaTime
+        let position: MediaTime
+        let exact: Bool
+    }
+
+    func place(of note: MediaReview) -> Place? {
+        func place(_ span: MediaTimeline.Span, _ local: CMTime, exact: Bool) -> Place {
+            let last = max(.zero, span.shot.duration.cmTime - MediaPreview.frameDuration)
+            let local = min(max(.zero, local), last)
+            return Place(span: span, local: MediaTime(local), position: MediaTime(span.start.cmTime + local), exact: exact)
+        }
+        func same(_ take: MediaTake?, _ source: MediaTake) -> Bool {
+            take?.path == source.path && (take?.sha256 == nil || take?.sha256 == source.sha256)
+        }
+        let spans = timeline.spans.filter { $0.shot.owns(note) }
+        guard let first = spans.first else {
+            // A note on the song keeps its place in the song.
+            guard note.shotID == nil, let source = note.source, let bed = project.soundtrack, same(bed, source) else { return nil }
+            let at = MediaTime(note.time.cmTime - bed.inPoint.cmTime)
+            guard at.value >= 0 else { return nil }
+            let span = timeline.span(at: at)
+            return Place(span: span, local: MediaTime(at.cmTime - (span?.start.cmTime ?? .zero)), position: at, exact: true)
+        }
+        if let source = note.source {
+            for span in spans {
+                guard let take = span.shot.picture, same(take, source) else { continue }
+                if MediaKind.detect(take.path) == .image { return place(span, note.sceneTime?.cmTime ?? .zero, exact: true) }
+                let local = note.time.cmTime - take.inPoint.cmTime
+                if local >= .zero, local < span.shot.duration.cmTime { return place(span, local, exact: true) }
+            }
+        }
+        return place(first, note.sceneTime?.cmTime ?? .zero, exact: note.source == nil && first.shot.picture == nil)
+    }
+
     struct Cue: Identifiable {
         var id: String { note.id }
         let note: MediaReview
         let time: MediaTime
+        var exact = true
     }
 
-    /// Marks on the ruler are shortcuts to the original review. Never guess a new position
-    /// from a matching file name, or carry a cut marker across a trim or reorder.
+    /// Every open review on the whole cut, for the timeline.
+    var timelineCues: [(cue: Cue, sceneID: String?)] {
+        project.reviews.filter { $0.stage != .accepted }.compactMap { note in
+            place(of: note).map { (Cue(note: note, time: $0.position, exact: $0.exact), $0.span?.id) }
+        }
+    }
+
+    /// Marks on the ruler of whatever is playing.
     var reviewCues: [Cue] {
-        guard !playback.playing, !playback.seeking, playback.duration.value > 0 else { return [] }
-        let pending = project.reviews.filter { $0.resolved == nil }
-        guard !pending.isEmpty else { return [] }
+        guard playback.duration.value > 0 else { return [] }
         if playback.isCut {
-            guard playback.canInspectCut, previous == nil, let preview = playback.preview else { return [] }
-            let cut = project.cut.id
-            return pending.compactMap { note in
-                guard note.cutID == cut, let at = note.cutTime else { return nil }
-                let local: MediaTime
-                if surface == .scene {
-                    guard let span = selectedSpan, timeline.span(at: at)?.id == span.id else { return nil }
-                    local = MediaTime(at.cmTime - span.start.cmTime)
-                } else { local = at }
-                let take: MediaTake?
-                if let id = note.shotID {
-                    guard let span = timeline.span(at: at), span.id == id else { return nil }
-                    if preview.showsSlate(at: local) && !preview.playsAudioCue(at: local) {
-                        return note.source == nil ? Cue(note: note, time: local) : nil
-                    }
-                    take = span.shot.selected
-                } else {
-                    guard preview.soundtrackTime(at: local) != nil else { return nil }
-                    take = project.soundtrack
-                }
-                guard let source = note.source, take?.path == source.path, take?.sha256 == source.sha256 else { return nil }
-                return Cue(note: note, time: local)
+            guard previous == nil else { return [] }
+            let cues = timelineCues
+            guard surface == .scene else { return cues.map(\.cue).filter { $0.time.cmTime < playback.duration.cmTime } }
+            guard let span = selectedSpan else { return [] }
+            return cues.filter { $0.sceneID == span.id }.map {
+                Cue(note: $0.cue.note, time: MediaTime($0.cue.time.cmTime - span.start.cmTime), exact: $0.cue.exact)
             }
         }
         guard let source = playback.a, source.error == nil, let digest = source.verifiedSHA256 else { return [] }
-        return pending.compactMap { note in
-            guard note.source?.sha256 == digest, note.source?.path == source.take.path,
+        return project.reviews.compactMap { note in
+            guard note.stage != .accepted, note.source?.sha256 == digest, note.source?.path == source.take.path,
                   note.time.cmTime < source.duration.cmTime else { return nil }
             return Cue(note: note, time: note.time)
         }
+    }
+
+    /// Open reviews of the very same picture, so a second note extends the first.
+    func reviews(matching draft: MediaNoteDraft) -> [MediaReview] {
+        project.reviews.filter { note in
+            guard note.stage != .accepted, note.id != draft.existing?.id, (note.wholeScene == true) == draft.wholeScene else { return false }
+            if let source = draft.source?.take {
+                return note.source?.path == source.path && note.time.cmTime == draft.at.cmTime &&
+                    (source.sha256 == nil || note.source?.sha256 == source.sha256)
+            }
+            return note.source == nil && note.shotID == draft.shotID && note.time.cmTime == draft.at.cmTime
+        }
+    }
+
+    /// A note about the scene as a whole, from its thumbnail. No player or frame is needed.
+    func reviewScene(_ shot: MediaShot) {
+        guard busy == nil, let root, let span = timeline.spans.first(where: { $0.id == shot.id }) else { return }
+        playback.pause()
+        problem = nil
+        noteDraft = MediaNoteDraft(projectID: project.id, root: root, shotID: shot.id, cutTime: span.start, cutID: project.cut.id,
+                                   sceneNumber: shot.code, sceneTime: .zero, view: .scene, wholeScene: true)
     }
 
     func composeNote() {
@@ -1180,106 +1538,118 @@ final class MediaStudio {
                                    sceneNumber: span?.shot.code ?? (related != nil ? shot?.code : nil), sceneTime: offset)
     }
 
-    func sendExisting(_ note: MediaReview) {
-        guard busy == nil, let root, project.reviews.contains(note),
-              !pendingReviews.contains(where: { $0.id == note.id }) else { return }
+    /// Change a note no agent has received yet: its last comment, or its text.
+    func editReview(_ note: MediaReview) {
+        guard busy == nil, let root, note.stage == .pending, !isQueued(note) else { return }
         problem = nil
         noteDraft = MediaNoteDraft(projectID: project.id, root: root, existing: note)
     }
 
-    func stage(_ note: MediaReview) {
-        guard busy == nil, !diskChanged, note.resolved == nil, project.reviews.contains(note),
-              !stagedReviews.contains(where: { $0.id == note.id }),
-              !pendingReviews.contains(where: { $0.id == note.id }) else { return }
-        stagedReviews.append(note)
-    }
+    func isQueued(_ note: MediaReview) -> Bool { pendingReviews.contains { $0.id == note.id } }
 
-    func unstage(_ note: MediaReview) {
-        guard busy == nil else { return }
-        stagedReviews.removeAll { $0.id == note.id }
-    }
-
-    func addToBatch(_ draft: MediaNoteDraft, text: String, includeFrame: Bool) {
-        saveReview(draft, text: text, includeFrame: includeFrame, dispatch: nil)
-    }
-
-    /// Explicit single delivery remains available from an existing saved review.
-    func submit(_ draft: MediaNoteDraft, text: String, includeFrame: Bool, to target: MediaRecipient?, through cluster: ClusterStore) {
-        guard let target, target == recipient, target.root == root else {
-            problem = "Select the active agent for this folder before sending feedback."
+    private func change(_ note: MediaReview, _ edit: (inout MediaReview) -> Void) {
+        guard busy == nil, let index = project.reviews.firstIndex(where: { $0.id == note.id }) else { return }
+        guard !isQueued(note) else {
+            problem = "This review is waiting to be sent. Stop sending to change it."
             return
         }
-        saveReview(draft, text: text, includeFrame: includeFrame, dispatch: (target, cluster))
+        var next = project
+        edit(&next.reviews[index])
+        do { try next.validate() } catch { problem = error.localizedDescription; return }
+        project = next
+        isDirty = true
     }
 
-    private func saveReview(_ draft: MediaNoteDraft, text: String, includeFrame: Bool,
-                            dispatch: (MediaRecipient, ClusterStore)?) {
-        guard let repository, busy == nil, !diskChanged else { return }
+    func deleteReview(_ note: MediaReview) {
+        guard busy == nil, !isQueued(note) else { return }
+        project.reviews.removeAll { $0.id == note.id }
+        if reviewID == note.id { listReviews() }
+        isDirty = true
+    }
+
+    /// The director's verdict on finished work.
+    func accept(_ note: MediaReview) {
+        change(note) { $0.accept() }
+        if reviewID == note.id { listReviews() }
+    }
+
+    /// Back to the next batch, with what is still missing.
+    func reject(_ note: MediaReview, because comment: String) {
+        let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !comment.isEmpty else { return }
+        change(note) { $0.reopen(with: comment) }
+    }
+
+    func reopen(_ note: MediaReview) { change(note) { $0.reopen() } }
+
+    /// Add to a review instead of writing it twice.
+    func extend(_ note: MediaReview, with text: String) {
+        noteDraft = nil
+        change(note) { item in
+            if item.stage == .pending, item.comments?.isEmpty != false { item.text += "\n\n" + text }
+            else { item.reopen(with: text) }
+        }
+        reviewID = note.id
+        showsInspector = true
+    }
+
+    func addReview(_ draft: MediaNoteDraft, text: String, includeFrame: Bool) {
+        guard let repository, busy == nil, diskProblem == nil else { return }
         guard draft.projectID == project.id, draft.root == repository.root, draft.id == noteDraft?.id else {
             problem = "This review belongs to a different project or selection."
             return
         }
+        if let existing = draft.existing {
+            noteDraft = nil
+            change(existing) { item in
+                if let last = item.comments?.indices.last { item.comments?[last] = MediaComment(text) } else { item.text = text }
+            }
+            return
+        }
         run("Saving review") { [self] in
-            let note: MediaReview
-            if let existing = draft.existing {
-                note = existing
-                if isDirty { try await persist(project) }
-            } else {
-                if draft.cutID != nil, playback.preview?.inputsChanged != false {
-                    throw MediaProblem("The preview changed. Rebuild before sending feedback.")
-                }
-                let take = try await draft.source?.pinned()
-                let data: Data?
-                if includeFrame, let image = draft.frame?.image {
-                    data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
-                    guard data != nil else { throw MediaProblem("Couldn’t encode the display frame.") }
-                } else { data = nil }
-                note = MediaReview(text: text, shotID: draft.shotID, source: take, time: draft.at,
+            if draft.cutID != nil, !draft.wholeScene, playback.preview?.inputsChanged != false {
+                throw MediaProblem("The preview changed. Rebuild before adding feedback.")
+            }
+            let take = try await draft.source?.pinned()
+            let data: Data?
+            if includeFrame, let image = draft.frame?.image {
+                data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+                guard data != nil else { throw MediaProblem("Couldn’t encode the display frame.") }
+            } else { data = nil }
+            var note = MediaReview(text: text, shotID: draft.shotID, source: take, time: draft.at,
                                    end: draft.end, region: draft.region, cutTime: draft.cutTime, cutID: draft.cutID, frame: data,
                                    sceneNumber: draft.sceneNumber, sceneTime: draft.sceneTime,
                                    view: draft.view, versionID: draft.versionID, overlay: draft.overlay)
-                var next = project
-                next.reviews.append(note)
-                try await persist(next, frame: data)
-            }
+            if draft.wholeScene { note.wholeScene = true }
+            let review = note
+            try await persist(frame: data) { $0.reviews.append(review) }
             noteDraft = nil
-            inspector = .notes
-            if draft.view == .finalCut { showsPreviewReviews = true }
-            else { showsInspector = true }
-            reviewID = note.id
+            showsInspector = true
+            reviewID = nil
             proposal = nil
-            if let (target, cluster) = dispatch {
-                guard recipient == target else { throw MediaProblem("Review saved. The active agent changed.") }
-                stagedReviews.removeAll { $0.id == note.id }
-                let delivery = Delivery(notes: [note], target: target, prompt: try note.packet(projectID: project.id))
-                await enqueue(delivery, through: cluster)
-            } else {
-                stagedReviews.append(note)
-                message = "Saved · \(stagedReviews.count) in batch"
-            }
+            message = "Review added · \(batchCount) to send"
         }
     }
 
+    /// Sending is the director's explicit action. It covers the reviews and the runs on screen.
     func dispatchBatch(to target: MediaRecipient?, through cluster: ClusterStore) {
-        guard busy == nil, !diskChanged, !stagedReviews.isEmpty, let target,
+        guard busy == nil, diskProblem == nil, batchCount > 0, let target,
               target == recipient, target.root == root else {
             problem = "Check the active agent, storyboard and batch before sending."
             return
         }
-        let notes = stagedReviews
+        let batch = MediaBatch(reviews: nextReviews, generations: nextScenes)
         run("Preparing batch") { [self] in
-            let packet = try MediaReview.batchPacket(notes, projectID: project.id, batchID: UUID())
-            guard Set(notes).isSubset(of: Set(project.reviews)) else {
-                throw MediaProblem("A review changed. Check the batch before sending.")
-            }
-            if isDirty { try await persist(project) }
-            guard !diskChanged, target == recipient, stagedReviews == notes else {
+            let prompt = try batch.prompt(projectID: project.id)
+            try await persist()
+            guard target == recipient, nextReviews == batch.reviews, terms(nextScenes) == terms(batch.generations) else {
                 throw MediaProblem("The batch, project or agent changed. Check the batch before sending.")
             }
-            stagedReviews = []
-            await enqueue(Delivery(notes: notes, target: target, prompt: packet), through: cluster)
+            await enqueue(Delivery(batch: batch, target: target, prompt: prompt), through: cluster)
         }
     }
+
+    private func terms(_ scenes: [MediaShot]) -> [String?] { scenes.map(\.generationFingerprint) }
 
     private func enqueue(_ delivery: Delivery, through cluster: ClusterStore) async {
         queue.append(delivery)
@@ -1288,9 +1658,7 @@ final class MediaStudio {
     }
 
     func cancelPendingReviews() {
-        let cancelled = pendingReviews
         queue = []
-        restoreSelection((cancelled + stagedReviews).map(\.id))
         message = "Stopped waiting. Check the batch before sending again."
     }
 
@@ -1304,87 +1672,88 @@ final class MediaStudio {
     }
 
     private func offerNext(through cluster: ClusterStore) async {
-        guard let repository, let delivery = queue.first else { return }
-        let target = delivery.target
-        let notes = delivery.notes
+        guard let delivery = queue.first else { return }
+        let target = delivery.target, batch = delivery.batch
         var attempted = false
-        busy = "Verifying \(notes.count) reviews"
+        busy = "Checking the batch"
         do {
-            guard let disk = try await repository.read(), disk.revision == revision,
-                  disk.project.id == project.id, target == recipient, target.root == repository.root else {
-                throw MediaProblem("The storyboard or recipient changed. Check the saved reviews.")
+            // An earlier batch may have edited the storyboard in the meantime.
+            try await persist()
+            func unchanged() -> Bool {
+                let current = Dictionary(uniqueKeysWithValues: project.reviews.map { ($0.id, $0) })
+                return queue.first?.batch.id == batch.id && recipient == target && target.root == root &&
+                    batch.reviews.allSatisfy { current[$0.id] == $0 } &&
+                    batch.generations.allSatisfy { scene in
+                        project.shots.contains { $0.id == scene.id && isApproved($0) && $0.generationFingerprint == scene.generationFingerprint }
+                    }
             }
-            let saved = Set(disk.project.reviews), local = Set(project.reviews)
-            var checked = [URL: MediaFiles.Stamp]()
-            var verified = [String: String]()
-            for note in notes {
-                guard saved.contains(note), local.contains(note) else {
-                    throw MediaProblem("A review changed. Check the saved reviews.")
-                }
-                var files: [MediaTake] = []
-                if let source = note.source { files.append(source) }
-                if let path = note.framePath { files.append(MediaTake(path: path, sha256: note.frameSHA256)) }
-                for file in files {
-                    if let digest = file.sha256, verified[file.path] == digest { continue }
-                    let url = try await MediaFiles.verified(file, in: repository.root)
-                    guard let stamp = MediaFiles.Stamp(url) else { throw MediaProblem("Missing review evidence.") }
-                    checked[url] = stamp
-                    verified[file.path] = file.sha256
-                }
-            }
-            let accepted = try await target.offer(delivery.prompt, through: cluster, willPrompt: {
-                attempted = true
-            }, stillValid: { [self] in
-                queue.first?.id == delivery.id && recipient == target && revision == disk.revision &&
-                    MediaFiles.Stamp(repository.root.appendingPathComponent(MediaRepository.path)) == disk.stamp &&
-                    checked.allSatisfy { MediaFiles.Stamp($0.key) == $0.value }
-            })
-            guard queue.first?.id == delivery.id else { return }
+            guard unchanged() else { throw MediaProblem("A review, scene or recipient changed. Check the batch.") }
+            let accepted = try await target.offer(delivery.prompt, through: cluster, willPrompt: { attempted = true }, stillValid: unchanged)
+            guard queue.first?.batch.id == batch.id else { return }
             if accepted {
                 lastDelivery = Date()
                 queue.removeFirst()
-                message = "Herdr accepted \(notes.count) \(notes.count == 1 ? "review" : "reviews") for \(target.name)"
+                try await markSent(batch)
+                message = "Sent to \(target.name)"
             } else {
-                message = "Waiting for \(target.name) · \(pendingReviews.count) queued"
+                message = "Waiting for \(target.name)"
             }
         } catch {
-            guard queue.first?.id == delivery.id else { return }
+            if queue.first?.batch.id == batch.id { queue.removeFirst() }
             lastDelivery = Date()
-            queue.removeFirst()
             if attempted {
-                // Never reselect an uncertain delivery for the next batch.
-                problem = "Delivery unconfirmed. Check the agent before resending from Reviews. \(error.localizedDescription)"
+                // The agent may have it. Never offer it again on its own, least of all a paid run.
+                try? await markSent(batch)
+                problem = "Delivery unconfirmed. Check the agent before sending these again. \(error.localizedDescription)"
             } else {
-                restoreSelection((notes + stagedReviews).map(\.id))
                 problem = "Not sent. Check the batch before sending again. \(error.localizedDescription)"
             }
         }
     }
 
-    func resolve(_ note: MediaReview) {
-        guard busy == nil, let index = project.reviews.firstIndex(where: { $0.id == note.id }) else { return }
-        if pendingReviews.contains(where: { $0.id == note.id }) {
-            problem = "Stop the queued batch before resolving a review."
-            return
+    private func markSent(_ batch: MediaBatch) async throws {
+        let reviews = Set(batch.reviews.map(\.id)), scenes = Set(batch.generations.map(\.id))
+        for id in scenes { approvals[id] = nil }
+        try await persist { next in
+            for i in next.reviews.indices where reviews.contains(next.reviews[i].id) && next.reviews[i].stage == .pending {
+                next.reviews[i].markSent()
+            }
+            for i in next.shots.indices where scenes.contains(next.shots[i].id) {
+                next.shots[i].generation?.sent = Date().ISO8601Format()
+                next.shots[i].generation?.done = nil
+                next.shots[i].generation?.problem = nil
+            }
         }
-        unstage(note)
-        project.reviews[index].resolved = note.resolved == nil ? Date().ISO8601Format() : nil
-        isDirty = true
+    }
+
+    /// Only the agent knows which tools its session has. Asking never spends anything.
+    func requestProviders(through cluster: ClusterStore) {
+        guard let target = recipient else { return }
+        run("Asking for generation tools") { [self] in
+            try await persist()
+            try await target.send("""
+            List the video generation tools available in this session, without generating or spending anything. Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it): write \(MediaProviders.path) with the providers connected here over MCP and the models each one reports, with the price of one run when known. Then fill in the missing "generation.estimate" of each scene in \(MediaRepository.path) that has a provider and model.
+            """, through: cluster)
+            message = "Asked \(target.name) for its generation tools"
+        }
     }
 
     func linkReply(_ item: MediaPresentation) {
-        guard let root, let index = project.reviews.firstIndex(where: { $0.id == item.reviewID }) else { return }
+        guard let root, project.reviews.contains(where: { $0.id == item.reviewID }) else { return }
         run("Checking reply") { [self] in
-            var next = project
-            if var candidate = try item.aligned(to: next.reviews[index]) {
-                _ = try await MediaFiles.verified(candidate, in: root)
-                if let i = next.shots.firstIndex(where: { $0.id == next.reviews[index].shotID }) {
-                    register(&candidate, in: &next.shots[i])
-                }
+            if let note = project.reviews.first(where: { $0.id == item.reviewID }), let take = try item.aligned(to: note) {
+                _ = try await MediaFiles.verified(take, in: root)
             }
-            let replyIDs = next.reviews[index].replies.map(\.id)
-            if !replyIDs.contains(item.id) { next.reviews[index].replies.append(item) }
-            try await persist(next)
+            try await persist { [self] next in
+                guard let index = next.reviews.firstIndex(where: { $0.id == item.reviewID }) else { return }
+                if var take = try item.aligned(to: next.reviews[index]),
+                   let i = next.shots.firstIndex(where: { $0.owns(next.reviews[index]) }) {
+                    register(&take, in: &next.shots[i])
+                }
+                if !next.reviews[index].replies.contains(where: { $0.id == item.id }) { next.reviews[index].replies.append(item) }
+                if next.reviews[index].stage == .sent { next.reviews[index].done = Date().ISO8601Format() }
+            }
+            inbox = await repository?.inbox(for: project)
             proposal = nil
             message = "Reply saved · selection unchanged"
         }
@@ -1408,5 +1777,6 @@ struct MediaNoteDraft: Identifiable {
     var sceneTime: MediaTime?
     var versionID: String?
     var view: MediaReview.View = .source
+    var wholeScene = false
     var existing: MediaReview?
 }

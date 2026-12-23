@@ -77,7 +77,8 @@ public enum AgentTools {
 
     // MARK: Checking a machine
 
-    private static let storyboardSkills = "shepherdr-storyboard-new shepherdr-storyboard-import"
+    private static let firstStoryboardSkills = "shepherdr-storyboard-new shepherdr-storyboard-import"
+    private static let storyboardSkills = firstStoryboardSkills + " shepherdr-storyboard-review"
 
     /// One quick trip: the installed version, the revision of the machine list of the Shepherdr
     /// given first, the system, which agents are installed with or without the skill, and how
@@ -103,10 +104,13 @@ public enum AgentTools {
       if [ -d "$2" ]; then present=yes; else present=no; fi
       if [ -f "$2/skills/shepherdr/SKILL.md" ]; then skill=yes; else skill=no; fi
       # Missing skills trigger automatic repairs. Older kits await the normal update policy.
-      if [ "$version" -ge 8 ] 2>/dev/null && [ "$version" -le 12 ]; then
-        for name in \(storyboardSkills); do
+      if [ "$version" -ge 8 ] 2>/dev/null && [ "$version" -le 13 ]; then
+        for name in \(firstStoryboardSkills); do
           [ -f "$2/skills/$name/SKILL.md" ] || skill=no
         done
+        if [ "$version" -ge 13 ]; then
+          [ -f "$2/skills/shepherdr-storyboard-review/SKILL.md" ] || skill=no
+        fi
         [ -f "$root/skills/shepherdr-storyboard-import/scripts/storyboard.py" ] || skill=no
       fi
       echo "shepherdr-agent $1 $present $skill"

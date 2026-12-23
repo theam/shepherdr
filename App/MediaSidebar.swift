@@ -60,6 +60,7 @@ struct MediaPoster: View {
     var generation = 0
     var size = 192
     @ViewState private var image: CGImage?
+    @ViewState private var shown: String?
     private static let cache: NSCache<NSString, CGImage> = {
         let result = NSCache<NSString, CGImage>()
         result.totalCostLimit = 32 * 1024 * 1024
@@ -83,7 +84,9 @@ struct MediaPoster: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 3))
         .task(id: key) {
-            image = nil
+            // Keep the picture while a refresh decodes the same file again.
+            if shown != path { image = nil }
+            shown = path
             guard let root, let path, kind != .audio else { return }
             if let cached = Self.cache.object(forKey: key as NSString) { image = cached; return }
             guard let url = try? await MediaFiles.verified(MediaTake(path: path), in: root),
@@ -94,68 +97,28 @@ struct MediaPoster: View {
     }
 }
 
+/// The project's files. Scenes live in the timeline and reviews in the inspector.
 struct MediaSidebar: View {
     @Bindable var studio: MediaStudio
     var inspecting = false
     @ViewState private var kind: MediaKind?
     @ViewState private var textOnly = false
     @ViewState private var expandsDocuments = false
-    @ViewState private var hideResolved = false
-    @FocusState private var selectingScenes: Bool
 
     var body: some View {
         VStack(spacing: 0) {
             if let root = studio.root {
-                if !inspecting {
-                    HStack(spacing: 1) {
-                        ForEach(MediaStudio.Rail.allCases, id: \.self) { item in
-                            let name = item == .board ? "Scenes" : item.rawValue
-                            MediaIcon(item == .board ? "rectangle.stack" : item == .assets ? "photo.stack" : "text.bubble",
-                                      name, tint: item == studio.rail ? Theme.phosphor : Theme.dim) {
-                                studio.rail = item
-                            }
-                            .frame(maxWidth: .infinity)
-                            .background(item == studio.rail ? Theme.phosphor.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 4))
-                            .overlay(alignment: .topTrailing) {
-                                if item == .reviews, studio.inbox?.proposals.isEmpty == false {
-                                    Circle().fill(Theme.amber).frame(width: 6, height: 6)
-                                }
-                            }
-                        }
-                    }.padding(.horizontal, 6).padding(.top, 6)
-                }
                 HStack(spacing: 6) {
-                    Text(studio.rail == .board ? "SCENES" : studio.rail.rawValue.uppercased())
-                        .font(Theme.mono(10, .bold)).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.8)
+                    Text("LIBRARY").font(Theme.mono(10, .bold)).foregroundStyle(Theme.text)
                     Spacer(minLength: 0)
-                    MediaIcon("arrow.clockwise", inspecting ? "Refresh assets" : "Refresh assets and agent replies (⇧⌘R)") {
-                        studio.refresh()
-                    }
+                    MediaIcon("arrow.clockwise", inspecting ? "Refresh files" : "Refresh files and agent replies (⇧⌘R)") { studio.refresh() }
+                    if !inspecting { MediaIcon("xmark", "Hide library") { studio.showsLibrary = false } }
                 }
                 .padding(.horizontal, 7).padding(.top, 3)
                 navigation
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 3) {
-                            switch studio.rail {
-                            case .board: board
-                            case .assets: assets
-                            case .reviews: reviews
-                            }
-                        }.padding(.horizontal, 4).padding(.vertical, 4)
-                    }
-                    .focusable(studio.rail == .board).focusEffectDisabled().focused($selectingScenes)
-                    .onKeyPress(.upArrow) { stepScene(-1) }
-                    .onKeyPress(.downArrow) { stepScene(1) }
-                    .onChange(of: studio.shotID, initial: true) {
-                        if studio.rail == .board, let id = studio.shotID { reader.scrollTo(id) }
-                    }
-                    .onChange(of: studio.rail) {
-                        if studio.rail == .board, let id = studio.shotID { reader.scrollTo(id) }
-                    }
-                }
-                .id(root)
-                if !inspecting { footer }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 3) { assets }.padding(4)
+                }.id(root)
             }
         }
         .background(Theme.panel)
@@ -163,116 +126,26 @@ struct MediaSidebar: View {
     }
 
     private var navigation: some View {
-        VStack(spacing: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.dim)
-                TextField("Filter", text: $studio.search)
-                    .textFieldStyle(.plain).font(Theme.mono(11))
-                if !studio.search.isEmpty {
-                    MediaIcon("xmark.circle.fill", "Clear filter") { studio.search = "" }
-                }
-                if studio.rail == .assets {
-                    Menu {
-                        Button("All files") { kind = nil; textOnly = false }
-                        ForEach([MediaKind.video, .image, .audio], id: \.self) { value in
-                            Button(value.rawValue.capitalized) { kind = value; textOnly = false }
-                        }
-                        Button("Text") { kind = nil; textOnly = true }
-                    } label: { Image(systemName: textOnly || kind != nil ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Filter by file type")
-                }
-                if studio.rail == .reviews {
-                    MediaIcon("line.3.horizontal.decrease.circle", hideResolved ? "Show resolved" : "Hide resolved",
-                              tint: hideResolved ? Theme.phosphor : Theme.dim) { hideResolved.toggle() }
-                }
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.dim)
+            TextField("Filter", text: $studio.search)
+                .textFieldStyle(.plain).font(Theme.mono(11))
+            if !studio.search.isEmpty {
+                MediaIcon("xmark.circle.fill", "Clear filter") { studio.search = "" }
             }
-            .frame(height: 27)
+            Menu {
+                Button("All files") { kind = nil; textOnly = false }
+                ForEach([MediaKind.video, .image, .audio], id: \.self) { value in
+                    Button(value.rawValue.capitalized) { kind = value; textOnly = false }
+                }
+                Button("Text") { kind = nil; textOnly = true }
+            } label: { Image(systemName: textOnly || kind != nil ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Filter by file type")
         }
-        .padding(.horizontal, 12)
-        .onChange(of: studio.rail) { studio.search = "" }
+        .frame(height: 27).padding(.horizontal, 12)
     }
 
     private func matches(_ text: String) -> Bool { studio.search.isEmpty || text.localizedStandardContains(studio.search) }
-
-    private var visibleScenes: [(offset: Int, element: MediaShot)] {
-        studio.project.shots.enumerated().filter { matches("\($1.code) \($1.title) \($1.id) \($1.notes)") }
-    }
-
-    private func stepScene(_ delta: Int) -> KeyPress.Result {
-        guard studio.rail == .board, selectingScenes, studio.busy == nil else { return .ignored }
-        let rows = visibleScenes
-        guard !rows.isEmpty else { return .ignored }
-        let index = rows.firstIndex { $0.element.id == studio.shotID } ?? (delta > 0 ? -1 : rows.count)
-        if rows.indices.contains(index + delta) { studio.showScene(rows[index + delta].element) }
-        return .handled
-    }
-
-    @ViewBuilder private var board: some View {
-        let shots = studio.project.shots
-        let open = Set(studio.project.reviews.filter { $0.resolved == nil }.compactMap(\.shotID))
-        let rows = visibleScenes
-        if rows.isEmpty { hint(shots.isEmpty ? "Add a scene or choose a file in Library." : "No matching scenes") }
-        ForEach(rows, id: \.element.id) { index, shot in
-            let active = shot.id == studio.shotID
-            let take = shot.selected
-            row(active) {
-                studio.showScene(shot)
-                selectingScenes = true
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    let poster = take ?? shot.takes.first ?? shot.assets?.compactMap(\.playable).first
-                    MediaPoster(root: studio.root, path: poster?.path, time: poster?.inPoint ?? .zero,
-                                generation: studio.assetGeneration, size: 360)
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .overlay {
-                            if let card = shot.visibleCard {
-                                Color.black.overlay(alignment: .leading) {
-                                    Text(card).font(.system(size: 10, weight: .bold)).foregroundStyle(.white)
-                                        .multilineTextAlignment(.leading).lineLimit(4).minimumScaleFactor(0.65).padding(7)
-                                }
-                            } else if poster == nil {
-                                Theme.raised.overlay {
-                                    Text(shot.code).font(Theme.mono(13, .bold)).foregroundStyle(Theme.dim)
-                                }
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(active ? Theme.phosphor : Theme.line, lineWidth: active ? 2 : 1))
-                    HStack(spacing: 4) {
-                        Text(shot.code).foregroundStyle(active ? Theme.phosphor : Theme.cyan)
-                        if open.contains(shot.id) || shot.ancestors?.contains(where: open.contains) == true {
-                            Image(systemName: "text.bubble.fill").foregroundStyle(Theme.amber)
-                                .accessibilityLabel("Open feedback").help("This scene has an open review")
-                        }
-                        Spacer(minLength: 0)
-                        Text(shot.duration.length).foregroundStyle(Theme.dim)
-                    }
-                    .font(Theme.mono(9.5)).lineLimit(1)
-                    Text(shot.title).font(.system(size: 11, weight: .medium))
-                        .multilineTextAlignment(.leading).lineLimit(2)
-                }
-            }
-            .id(shot.id)
-            .help(shot.title)
-            .draggable("shepherdr-shot/\(shot.id)")
-            .dropDestination(for: String.self) { payload, _ in
-                guard let token = payload.first, let item = shots.first(where: { token == "shepherdr-shot/\($0.id)" }) else { return false }
-                studio.move(item.id, to: index)
-                return true
-            }
-            .contextMenu {
-                Button("Go to Preview") {
-                    if let span = studio.timeline.spans.first(where: { $0.id == shot.id }) { studio.goTo(span) }
-                }
-                Button("Edit Scene…") { studio.editingShot = shot }
-                Button("Link Assets…") { studio.chooseReferences(for: shot) }
-                Button("Split Scene…") { studio.dividing = shot }
-                Button("Move Earlier") { studio.move(shot.id, to: index - 1) }.disabled(index == 0)
-                Button("Move Later") { studio.move(shot.id, to: index + 1) }.disabled(index == shots.count - 1)
-                Button("Remove from Cut", role: .destructive) { studio.remove(shot.id) }
-            }
-        }
-    }
 
     private func documentRows(_ documents: [String]) -> some View {
         ForEach(documents, id: \.self) { path in
@@ -300,7 +173,7 @@ struct MediaSidebar: View {
     }
 
     @ViewBuilder private var assets: some View {
-        let uses = Dictionary(grouping: studio.project.shots.compactMap { $0.selected?.path }, by: { $0 })
+        let uses = Dictionary(grouping: studio.project.shots.compactMap { $0.picture?.path }, by: { $0 })
         let files = textOnly ? [] : (studio.catalog?.assets ?? []).filter { (kind == nil || kind == $0.kind) && matches($0.path) }
         let documents = kind == nil ? (studio.catalog?.documents ?? []).filter { matches($0) } : []
         if files.isEmpty && documents.isEmpty { hint("No matching files. Refresh after adding a file.") }
@@ -340,6 +213,14 @@ struct MediaSidebar: View {
             }
             .help(file.path)
             .contextMenu {
+                if !inspecting, let shot = studio.shot, let root = studio.root {
+                    let url = root.appendingPathComponent(file.path)
+                    Menu("Link to \(shot.code)") {
+                        if file.kind == .image { Button("As Concept") { studio.linkReferences([url], to: shot.id, as: .concept) } }
+                        if file.kind == .image { Button("As Frame") { studio.linkReferences([url], to: shot.id, as: .frame) } }
+                        Button("As Reference") { studio.linkReferences([url], to: shot.id, as: .reference) }
+                    }
+                }
                 Button("Compare as B") { studio.playback.compare(MediaTake(path: file.path), in: studio.root, offset: .zero) }
                     .disabled(studio.playback.a == nil || studio.playback.isCut)
                 Button("Show in Finder") {
@@ -357,38 +238,6 @@ struct MediaSidebar: View {
         return parent.isEmpty ? size : "\(size) · \(parent)"
     }
 
-    @ViewBuilder private var reviews: some View {
-        let proposals = studio.inbox?.proposals ?? []
-        let messages = studio.project.reviews.reversed().filter {
-            (!hideResolved || $0.resolved == nil) && matches("\($0.text) \($0.source?.path ?? $0.sceneNumber ?? "") \($0.shotID ?? "")")
-        }
-        if proposals.isEmpty && messages.isEmpty { hint("Pause a source and choose Review to leave a note.") }
-        ForEach(proposals) { item in
-            row(item.id == studio.proposal?.id) { studio.present(item) } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("INCOMING").font(Theme.mono(10, .bold)).foregroundStyle(Theme.amber)
-                    Text(item.message).font(Theme.mono(11)).lineLimit(3)
-                }
-            }
-        }
-        ForEach(messages) { note in
-            row(note.id == studio.reviewID && !proposals.contains(where: { $0.id == studio.proposal?.id })) {
-                studio.showReview(note)
-            } label: {
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack {
-                        Text(note.resolved == nil ? "OPEN" : "RESOLVED").foregroundStyle(note.resolved == nil ? Theme.amber : Theme.dim)
-                        Text(note.time.clock).foregroundStyle(Theme.cyan)
-                        Spacer()
-                        if !note.replies.isEmpty { Text("\(note.replies.count) ↩") }
-                    }.font(Theme.mono(10))
-                    Text(note.text).font(Theme.mono(11)).lineLimit(3)
-                    Text(note.source?.name ?? note.sceneNumber ?? "Placeholder").font(Theme.mono(10)).foregroundStyle(Theme.dim).lineLimit(1)
-                }
-            }
-        }
-    }
-
     private func hint(_ text: String) -> some View {
         Text(text).font(Theme.mono(11)).foregroundStyle(Theme.dim).padding(8)
     }
@@ -402,13 +251,5 @@ struct MediaSidebar: View {
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(active ? Theme.phosphor.opacity(0.33) : Color.clear))
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
-    }
-
-    private var footer: some View {
-        VStack(spacing: 5) {
-            Text(studio.timeline.duration.clock).font(Theme.mono(10)).foregroundStyle(Theme.dim)
-            Button("+ SCENE") { studio.addPlaceholder() }.buttonStyle(ConsoleButtonStyle(compact: true))
-                .disabled(studio.requestedStoryboard)
-        }.padding(7)
     }
 }

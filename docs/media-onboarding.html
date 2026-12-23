@@ -154,7 +154,7 @@ dialog img { display:block; max-width:none }
   <div class="hero">
     <div class="stamp">Slopcore Mode</div>
     <h1>De la sesión al montaje</h1>
-    <p>Mantén la conversación a la vista mientras montas una película o ensayas una presentación. Marca los cambios en cada escena y envíalos juntos al agente cuando acabes el pase.</p>
+    <p>Mantén la conversación a la vista mientras montas una película o ensayas una presentación. Marca los cambios, envíalos juntos al agente y valida cada resultado.</p>
   </div>
 
   <article id="abrir">
@@ -166,11 +166,7 @@ dialog img { display:block; max-width:none }
     </nav>
     <div class="route" id="agente">
       <h3 class="over">Con storyboard</h3>
-      <p class="lead">La claqueta en la cola indica que hay un <code>storyboard.json</code> válido en la raíz de la sesión. Selecciona esa sesión y pulsa <samp>Scenes</samp> en la barra derecha. Para ver el montaje completo puedes ir directamente a <samp>Preview</samp>.</p>
-      <figure class="shot">
-        <img src="assets/media-welcome.png" alt="Sesión color de Orbit con la claqueta en la cola y Scenes y Preview en la barra derecha" width="1276" height="500">
-        <figcaption>En Orbit, la sesión color ya detectó el storyboard. Cada sesión recuerda su propio panel.</figcaption>
-      </figure>
+      <p class="lead">La claqueta en la cola indica que hay un <code>storyboard.json</code> válido en la raíz de la sesión. Selecciona esa sesión y pulsa <samp>Storyboard</samp> en la barra derecha.</p>
       <p class="tip">El terminal sigue a la izquierda. Arrastra el separador para ajustar el espacio. En la misma barra puedes abrir <samp>Browser</samp> y <samp>Files</samp>. Dentro de <samp>Browser</samp>, pulsa <samp>Resources</samp> para mostrar u ocultar los enlaces junto a la página. El marcador junto a la dirección guarda un enlace en la sesión. Pulsa de nuevo el botón activo para cerrar el panel. <kbd>⌥⌘3</kbd> abre o cierra el storyboard.</p>
     </div>
     <div class="route" id="preparar">
@@ -198,35 +194,35 @@ dialog img { display:block; max-width:none }
     <ol class="steps" style="margin-top:18px">
       <li><h3>Ya tienes archivos de la producción</h3><p><samp>Build from Folder</samp> pide al agente que agrupe tomas y referencias. Incluso antes del primer render, <code>S02.md</code> y <code>S02.blend</code> pueden formar una escena con sus dos archivos vinculados. Revisa las duraciones provisionales y elige qué toma entra en el montaje.</p></li>
       <li><h3>Tienes un guion, una idea o una letra</h3><p>Escríbela en el campo del storyboard y pulsa <samp>Create from Brief</samp>. Si dejas abierta la preparación, el primer storyboard válido se abre en esa sesión. Si vuelves al terminal, aparecerá la claqueta cuando el agente termine.</p></li>
-      <li><h3>Quieres preparar una escena a mano</h3><p>Pulsa <samp>Create Empty Storyboard</samp>. Shepherdr crea el documento sin pedirle nada al agente. Ya en Slopcore, elige <samp>+ First Scene</samp> o abre un clip en <samp>Library</samp> y usa <samp>+ New Scene</samp>. Guarda con <kbd>⌘S</kbd>.</p></li>
+      <li><h3>Quieres preparar una escena a mano</h3><p>Pulsa <samp>Create Empty Storyboard</samp>. Shepherdr crea el documento sin pedirle nada al agente. Ya en Slopcore, elige <samp>+ First Scene</samp> o abre un clip en <samp>Library</samp> y usa <samp>+ New Scene</samp>. Todo se guarda solo.</p></li>
     </ol>
     <details>
       <summary>Formato, skills y agentes que ya estaban abiertos</summary>
       <p>El documento usa <code>shepherdr.storyboard/1</code>. El orden de <code>scenes</code> define el montaje. Cada escena conserva un identificador fijo y un número de texto que puedes cambiar. <code>settings</code> guarda el título, la reproducción, la duración y la posición de las letras.</p>
-      <p>El kit v12 de <samp>Settings → Agents</samp> incluye <code>shepherdr-storyboard-new</code> y <code>shepherdr-storyboard-import</code>. Los botones también envían las instrucciones a la sesión activa. Si el agente crea el primer storyboard en el terminal, verás la claqueta en la cola cuando Shepherdr lo detecte.</p>
+      <p>El kit v13 de <samp>Settings → Agents</samp> incluye <code>shepherdr-storyboard-new</code>, <code>shepherdr-storyboard-import</code> y <code>shepherdr-storyboard-review</code>. Los botones también envían las instrucciones a la sesión activa. Si el agente crea el primer storyboard en el terminal, verás la claqueta en la cola cuando Shepherdr lo detecte.</p>
       <p>El comando <code>shepherdr storyboard new --presentation</code> muestra una propuesta. <code>--write</code> crea un archivo nuevo sin sobrescribir otro. El asistente usa Python 3. Sin él, la skill explica cómo escribir el documento.</p>
     </details>
   </article>
 
   <article id="escenas">
     <div class="heading"><span class="num">03</span><h2>De la escena a sus archivos</h2></div>
-    <p class="lead">En <samp>Scenes</samp> elige una miniatura para reproducir esa escena con su tramo de música. Arrástrala para cambiar el orden. En el centro ves la imagen montada y a la derecha puedes inspeccionar la escena o sus comentarios.</p>
+    <p class="lead">Las miniaturas bajo la imagen son el storyboard. Pulsa una para ir a esa escena y arrástrala para cambiar el orden. <samp>All</samp> reproduce todo el montaje y <samp>Scene</samp> repite una sola escena. La rueda del ratón avanza fotograma a fotograma.</p>
     <figure class="shot">
-      <img src="assets/media-board.png" alt="Storyboard de Orbit con sus cuatro escenas, las dos tomas de S01 y el agente color" width="1216" height="780">
-      <figcaption>Orbit tiene tres escenas con imagen y una tarjeta de cierre. El bocadillo ámbar de S01 indica que hay feedback abierto.</figcaption>
+      <img src="assets/media-board.png" alt="Montaje de Orbit con sus tres escenas, las marcas de revisión y los detalles de s01" width="1180" height="800">
+      <figcaption>Las marcas de color sitúan cada revisión. Verde: por validar. Ámbar: por enviar. Lila: la tiene el agente.</figcaption>
     </figure>
-    <p>En <samp>Scene</samp> verás la toma elegida y sus alternativas. El lápiz cambia el número, el título, las notas, la duración, el sonido y los efectos. El clip de <samp>Linked Assets</samp> permite asociar imágenes, guiones y archivos de Blender.</p>
-    <p>Abre un guion desde ahí, desde <samp>Library → Text</samp> o a través del árbol de <samp>Files</samp> (<kbd>⌥⌘F</kbd>). El botón de carpeta junto a la raíz del árbol la abre en Finder. Alterna entre el texto con formato y su código Markdown con <samp>Aa</samp> y <samp>&lt;/&gt;</samp>. Guarda con <kbd>⌘S</kbd> y vuelve a <samp>Scenes</samp>. El navegador conserva sus propias pestañas.</p>
+    <p>A la derecha están los detalles de la escena. El lápiz cambia el número, el título, las notas, la duración, el sonido y los efectos. En <samp>Pictures and files</samp>, el <samp>Concept</samp> es la imagen maestra y llena el montaje hasta que haya una toma. <samp>Frames</samp> guarda los fotogramas del plano, <samp>References</samp> las referencias y <samp>Sources</samp> los guiones y archivos de Blender. Haz clic derecho en uno para moverlo.</p>
+    <p>Abre un guion desde ahí, desde <samp>Library → Text</samp> o a través del árbol de <samp>Files</samp> (<kbd>⌥⌘F</kbd>). El botón de carpeta junto a la raíz del árbol la abre en Finder. Alterna entre el texto con formato y su código Markdown con <samp>Aa</samp> y <samp>&lt;/&gt;</samp>. Guarda el documento con <kbd>⌘S</kbd> y vuelve a <samp>Storyboard</samp>. El navegador conserva sus propias pestañas.</p>
     <figure class="shot">
       <img src="assets/markdown-slopcore.png" alt="El guion de Orbit seleccionado en el árbol de Files, junto al terminal de la sesión" width="1000" height="710">
       <figcaption>Files también abre imágenes, audio, vídeo y código fuente con resaltado de sintaxis. Puedes usarlo en una sesión local sin storyboard.</figcaption>
     </figure>
-    <p><samp>Library</samp> muestra los archivos de la carpeta. <samp>Original</samp> abre la toma entera en el fotograma que corresponde al montaje. Explora incluso lo que quedó fuera del recorte. En una tarjeta con audio abre el sonido y, después de la última imagen, la canción que sigue sonando. <samp>Back to Edit</samp> te devuelve al instante que estabas viendo.</p>
+    <p><samp>Library</samp> muestra los archivos de la carpeta. <samp>Original</samp> abre la toma entera en el fotograma que corresponde al montaje. Explora incluso lo que quedó fuera del recorte. En una tarjeta con audio abre el sonido y, después de la última imagen, la canción que sigue sonando. <samp>Back to Cut</samp> te devuelve al instante que estabas viendo.</p>
     <figure class="shot">
-      <img src="assets/media-original.png" alt="Toma original con el tramo usado en el montaje señalado en cian" width="865" height="710">
+      <img src="assets/media-original.png" alt="Toma original con el tramo usado en el montaje señalado en cian" width="1180" height="800">
       <figcaption>Con I y O puedes marcar un nuevo intervalo en el original sin recortar el archivo.</figcaption>
     </figure>
-    <p>Al cambiar la toma o el recorte, <samp>Previous edits</samp> conserva el montaje anterior. Puedes verlo y recuperar su selección y duración. Conserva los archivos originales para poder reproducir esas versiones.</p>
+    <p>Al cambiar la toma o el recorte, <samp>Previous edits</samp> conserva el montaje anterior. Puedes verlo y recuperar su selección y duración. Conserva los archivos originales para poder reproducir esas versiones. El reloj de la barra superior abre <samp>Versions</samp>, con los estados anteriores de todo el storyboard, tuyos o del agente.</p>
     <h3 style="margin-top:22px">Qué pasa al dividir una escena</h3>
     <p>Las tijeras crean partes iguales. <samp>Split Here</samp> corta donde has pausado. Cada parte mantiene sus archivos y recibe su propio identificador. Los comentarios del original siguen ligados a su versión.</p>
     <div class="division">
@@ -237,7 +233,7 @@ dialog img { display:block; max-width:none }
     </div>
     <p>La etiqueta es texto. Después de <code>s99</code> viene <code>s100</code>. Al subdividir una parte se reajustan las letras de esa familia de escenas.</p>
     <h3 style="margin-top:22px">Una canción, varias escenas</h3>
-    <p>Pulsa el icono de ajustes o elige <samp>… → Storyboard Settings…</samp>. Añade la letra o los subtítulos con su inicio y fin en el tiempo de la película. Las líneas pueden atravesar un cambio de escena. Las verás tanto en <samp>Scenes</samp> como en <samp>Preview</samp>, junto al blanco y negro y los fundidos que hayas elegido.</p>
+    <p>Pulsa el icono de ajustes o elige <samp>… → Storyboard Settings…</samp>. Añade la letra o los subtítulos con su inicio y fin en el tiempo de la película. Las líneas pueden atravesar un cambio de escena. Las verás en la película, junto al blanco y negro y los fundidos que hayas elegido.</p>
     <figure class="shot" id="ajustes">
       <img src="assets/media-settings.png" alt="Ajustes de Orbit con Presentation, duración de la pista más larga y dos líneas sincronizadas" width="612" height="556">
       <figcaption>En Orbit la imagen dura 7,55 segundos y la música 12. Puedes mantener la canción hasta el final sobre negro o cortarla con la imagen.</figcaption>
@@ -247,39 +243,37 @@ dialog img { display:block; max-width:none }
 
   <article id="guardar">
     <div class="heading"><span class="num">04</span><h2>Del montaje al agente activo</h2></div>
-    <p class="lead">Abre <samp>Preview</samp> para ver la película sin el inspector de escena. Cuando veas algo que cambiarías, pulsa <kbd>R</kbd> en el visor o <samp>Review</samp>. La imagen se detiene y el montaje queda abierto.</p>
+    <p class="lead">Cuando veas algo que cambiarías, pulsa <kbd>R</kbd> en el visor o <samp>Review</samp>. La imagen se detiene y escribes el cambio.</p>
+    <p>Para comentar una escena entera, haz clic derecho en su miniatura y elige <samp>Add Review…</samp>. Para marcar una zona, abre <samp>Original</samp> y dibuja un recuadro. Si ya habías comentado lo mismo, la ventana te lo enseña y <samp>Add to This</samp> lo amplía. Puedes editar una revisión hasta que la envíes y borrarla cuando quieras.</p>
     <figure class="shot">
-      <img src="assets/media-cut.png" alt="Montaje de Orbit con la primera escena y la pista de música bajo la imagen" width="820" height="710">
-      <figcaption>En la tira inferior puedes saltar entre escenas. La letra sigue el reloj de la película y la onda continúa después de la última tarjeta.</figcaption>
+      <img src="assets/media-cut.png" alt="Lista de revisiones de Orbit agrupadas por estado" width="980" height="700">
+      <figcaption>All reúne las revisiones de todas las escenas. Pulsa una para ir a su momento.</figcaption>
     </figure>
-    <div class="row" style="margin-top:22px">
-      <div>
-        <h3>Una nota, tres tiempos</h3>
-        <p>En Orbit, el instante <strong>1,400 s</strong> de la película coincide con el <strong>1,400 s</strong> de S01. Como se recortaron los primeros 400 ms de la toma, el fotograma original está en <strong>1,800 s</strong>.</p>
-        <p>Escribe el cambio y pulsa <samp>Add to Batch</samp> o <kbd>⌘Return</kbd>. La nota y los cambios actuales se guardan en la producción. El agente aún no recibe nada. Sigue revisando la película o cambia a <samp>Scenes</samp> para añadir más notas al mismo lote.</p>
-        <p>Para marcar una zona, abre <samp>Original</samp> y dibuja un recuadro. Para revisar la música, usa la onda junto a <samp>Review</samp>.</p>
-      </div>
-      <figure class="shot">
-        <img src="assets/media-review.png" alt="Primera nota de Preview sobre S01 con los tiempos de la película, la escena y Flight A" width="820" height="710">
-        <figcaption>Al guardar la primera nota de Preview se abre su panel. Puedes ocultarlo con la cruz y recuperarlo con el bocadillo. La captura opcional incluye letra y efectos. En Original se captura la fuente limpia.</figcaption>
-      </figure>
-    </div>
     <h3 style="margin-top:22px">Un solo encargo para todo el pase</h3>
-    <p>Pulsa <samp>Batch</samp> para comprobar el destinatario y la lista. El signo menos saca una nota del lote y conserva el comentario original. <samp>Other open reviews</samp> permite recuperarla. Puedes cerrar esta ventana con <samp>Keep Reviewing</samp> y continuar más tarde. Este Mac recuerda la selección al reabrir el proyecto.</p>
+    <p>Pulsa <samp>Send</samp> para comprobar el destinatario y la lista. Salen todas las revisiones nuevas, sin tener que seleccionarlas, y las escenas que hayas aprobado generar.</p>
     <figure class="shot" id="lote">
-      <img src="assets/media-batch.png" alt="Dos notas de Scenes y Preview listas para enviarse juntas al agente color" width="520" height="439">
-      <figcaption>Al pulsar Send Batch, el agente recibe un único mensaje con los dos comentarios. Puede resolverlos mientras tú sigues trabajando.</figcaption>
+      <img src="assets/media-batch.png" alt="Una generación aprobada y una revisión listas para enviarse juntas al agente orbit" width="520" height="439">
+      <figcaption>El agente recibe un único mensaje y lee los detalles en el proyecto. Puede trabajar mientras tú sigues revisando.</figcaption>
     </figure>
-    <p>El agente recibe las referencias y tiempos de cada nota. Se le pide que responda por separado, indique los bloqueos y deje las propuestas para tu revisión. Tú decides qué entra en el montaje. El envío del lote no autoriza gastos.</p>
+    <h3 style="margin-top:22px">Valida cada resultado</h3>
+    <p>El agente edita el storyboard y verás los cambios según llegan. Cuando termina una revisión, pasa a <samp>To validate</samp>. <samp>Accept</samp> la cierra. <samp>Reject…</samp> te pregunta qué falta y la incluye en el siguiente envío con tu comentario.</p>
+    <figure class="shot">
+      <img src="assets/media-review.png" alt="Revisión de Orbit por validar, con la respuesta del agente" width="1180" height="800">
+      <figcaption>Show Original recupera la imagen que comentaste para comparar.</figcaption>
+    </figure>
     <details>
       <summary>El agente está ocupado o no aparece</summary>
       <p>Solo se puede vincular un agente local de la misma carpeta. Una subcarpeta, otro worktree o una máquina remota cuentan como ubicaciones distintas. Comprueba la carpeta en Agents con <samp>Show Folder in Finder</samp>.</p>
-      <p>Si el agente está ocupado, el envío espera mientras siga vinculado y Shepherdr siga abierta. Al cambiar de agente en ese proyecto o pulsar <samp>Stop Sending</samp> se cancelan los envíos pendientes. Las notas guardadas permanecen en <samp>Reviews</samp>. Si un archivo cambia antes del envío, recuperas las notas pendientes en el lote. Si la entrega es incierta, comprueba la sesión antes de reenviar.</p>
+      <p>Si el agente está ocupado, el envío espera mientras siga vinculado y Shepherdr siga abierta. Al cambiar de agente en ese proyecto o pulsar <samp>Stop Sending</samp> se cancelan los envíos pendientes. Las revisiones siguen listas para enviar. Si la entrega es incierta, comprueba la sesión antes de reenviar.</p>
     </details>
     <details>
       <summary>Dónde se guarda el trabajo</summary>
       <p>El montaje, las versiones, las notas del ponente y los comentarios viven en <code>storyboard.json</code>. Los PNG opcionales se guardan en <code>storyboard/frames/</code>. Quien tenga acceso a esos archivos podrá leerlos.</p>
-      <p>Las respuestas del agente se leen de <code>storyboard/inbox/</code>. Pulsa <samp>Save Reply</samp> para conservar una propuesta y <samp>Use B in Cut</samp> para elegirla. <samp>Resolve</samp> cierra el comentario.</p>
+      <p>Todo se guarda solo. Las versiones anteriores y tus aprobaciones de gasto se quedan en este Mac, fuera del proyecto.</p>
+    </details>
+    <details>
+      <summary>Cómo generar una escena</summary>
+      <p>En <samp>Generate</samp>, la flecha pide al agente los proveedores conectados, sus modelos y sus precios, sin gastar nada. Elige uno, o Blender, y escribe el prompt. <samp>Approve One Run…</samp> autoriza un solo intento de esa escena, que saldrá con el siguiente envío. Si cambian el modelo, el prompt, el precio, la duración o los archivos, te lo vuelve a pedir.</p>
     </details>
     <details>
       <summary>Cómo pedir una propuesta de audio o vídeo</summary>
@@ -296,7 +290,7 @@ dialog img { display:block; max-width:none }
     <p class="lead">En <samp>Presentation</samp> cada escena espera en su último fotograma mientras hablas. El tiempo de tu intervención queda fuera del montaje.</p>
     <ol class="steps" style="margin-top:18px">
       <li><h3>Prepara cada pase</h3><p>Elige <samp>Then → Wait</samp> para esperar o <samp>Auto</samp> para enlazar varias escenas. Si no hay imagen, activa <samp>Title card</samp> para escribir lo que verá el público. Déjala vacía para mostrar negro. Las notas del ponente quedan fuera del vídeo.</p></li>
-      <li><h3>Ensaya en Preview</h3><p>Espacio reproduce, pausa o continúa desde una espera. Las flechas cambian de pase. El botón de repetición vuelve a reproducir el pase. <kbd>R</kbd> sigue abriendo una revisión para el agente.</p></li>
+      <li><h3>Ensaya</h3><p>Espacio reproduce, pausa o continúa desde una espera. Las flechas cambian de pase. El botón de repetición vuelve a reproducir el pase. <kbd>R</kbd> sigue abriendo una revisión para el agente.</p></li>
       <li><h3>Llévate un solo archivo</h3><p>Con <samp>Export Single HTML…</samp> los vídeos van dentro del HTML. Ábrelo en un navegador compatible sin conexión ni Shepherdr. Para charlas largas, <samp>Export Presentation Folder…</samp> consume menos memoria en el navegador. En ese caso conserva juntos <code>index.html</code> y <code>media/</code>. <kbd>⇧⌘E</kbd> exporta la película continua.</p></li>
     </ol>
     <p class="tip">En el navegador, espacio o → inicia el pase preparado o avanza. ← prepara el anterior. <kbd>P</kbd> pausa, <kbd>R</kbd> repite y <kbd>F</kbd> activa la pantalla completa. El primer pase espera hasta que tú lo inicies.</p>
@@ -306,15 +300,15 @@ dialog img { display:block; max-width:none }
     <div class="sample">
       <small>Ejemplo · Orbit</small>
       <h2>Compara una corrección antes de aceptarla</h2>
-      <p>Orbit es el proyecto ficticio de las capturas. Tiene cuatro escenas, dos líneas, una canción y una corrección pendiente. Puedes seguir estos pasos en tu proyecto cuando el agente te proponga una toma alternativa.</p>
+      <p>Orbit es el proyecto ficticio de las capturas. Puedes seguir estos pasos en tu proyecto cuando el agente te proponga una toma alternativa.</p>
       <ol class="steps">
-        <li><p><strong>1.</strong> En tu sesión, abre <samp>Scenes</samp> en la barra derecha. Pulsa el bocadillo de <samp>Reviews</samp> sobre las miniaturas y elige una propuesta de <samp>Incoming</samp>.</p></li>
-        <li><p><strong>2.</strong> Compara la toma original con la alternativa. En Orbit, fíjate en el destello de la estrella. Hasta aquí el montaje sigue intacto.</p></li>
-        <li><p><strong>3.</strong> Para conservar la respuesta, pulsa <samp>SAVE REPLY</samp>. Si eliges la alternativa para el montaje, pulsa <samp>USE B IN CUT</samp> y <kbd>⌘S</kbd>. Abre <samp>Preview</samp> para comprobar el resultado.</p></li>
+        <li><p><strong>1.</strong> En tu sesión, abre <samp>Storyboard</samp> en la barra derecha. Pulsa <samp>All</samp> en los detalles y elige una revisión en <samp>To validate</samp>.</p></li>
+        <li><p><strong>2.</strong> Si el agente adjuntó un archivo, pulsa <samp>COMPARE FILE</samp> para verlo junto a la toma actual.</p></li>
+        <li><p><strong>3.</strong> Si prefieres la alternativa, pulsa <samp>USE B IN CUT</samp>. Después acepta la revisión o recházala con un comentario.</p></li>
       </ol>
       <figure class="shot">
-        <img src="assets/media.png" alt="Corrección de Orbit recibida en Reviews. La toma A es ámbar y la B es azul" width="1080" height="730">
-        <figcaption>La misma estrella en A y B. La propuesta ya trae la correspondencia entre 0,640 s y 0,240 s.</figcaption>
+        <img src="assets/media.png" alt="La toma A del montaje junto a la alternativa B del agente" width="1180" height="800">
+        <figcaption>La misma posición en A y B.</figcaption>
       </figure>
     </div>
   </article>

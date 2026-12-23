@@ -197,6 +197,8 @@ final class MediaPlayback {
     @ObservationIgnored private var failureTasks: [Task<Void, Never>] = []
     private var cutPlayer: AVPlayer?
     @ObservationIgnored private var reachedEnd = false
+    @ObservationIgnored private var pendingFrames = 0
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
     private(set) var compareOffset = CMTime.zero
     private(set) var steps: [MediaStep] = []
     private(set) var holding = false
@@ -262,6 +264,8 @@ final class MediaPlayback {
     }
 
     private func closeSources() {
+        settleTask?.cancel()
+        pendingFrames = 0
         stopWatchingPlayback()
         playbackIssue = nil
         steps = []
@@ -466,6 +470,47 @@ final class MediaPlayback {
                     if !Task.isCancelled { a.fail(error.localizedDescription) }
                 }
             }
+        }
+    }
+
+    /// Move by frames of the cut or the source, or tenths of a second of a sound. Steps that
+    /// arrive while a frame is decoding add up, so a fast wheel never loses or queues any.
+    func step(frames: Int) {
+        guard frames != 0, player != nil else { return }
+        if seeking {
+            pendingFrames += frames
+            settle()
+            return
+        }
+        if playing { pause(); pendingFrames += frames; settle(); return }
+        move(frames)
+    }
+
+    private func move(_ frames: Int) {
+        let arrived: () -> Void = { [weak self] in self?.settle() }
+        if !isCut && a?.kind == .video {
+            // A source decodes one neighbour at a time. A longer jump lands by time.
+            guard canStep else { return }
+            if abs(frames) == 1 { seek(current, step: frames, onArrival: arrived) }
+            else { seek(MediaTime(current.cmTime + CMTimeMultiply(MediaPreview.frameDuration, multiplier: Int32(clamping: frames))), onArrival: arrived) }
+        } else {
+            let unit = isCut ? MediaPreview.frameDuration : CMTime(value: 1, timescale: 10)
+            var target = current.cmTime + CMTimeMultiply(unit, multiplier: Int32(clamping: frames))
+            if isCut { target = min(target, duration.cmTime - unit) }
+            seek(MediaTime(max(.zero, target)), onArrival: arrived)
+        }
+    }
+
+    private func settle() {
+        settleTask?.cancel()
+        settleTask = Task { [weak self] in
+            while let self, seeking {
+                do { try await Task.sleep(for: .milliseconds(8)) } catch { return }
+            }
+            guard let self, !Task.isCancelled, pendingFrames != 0 else { return }
+            let frames = pendingFrames
+            pendingFrames = 0
+            move(frames)
         }
     }
 

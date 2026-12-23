@@ -12,8 +12,8 @@ struct MediaBoard: View {
         let count = studio.catalog?.assets.count ?? 0
         let hasFiles = studio.catalog?.hasFiles == true
         let target = model.mediaRecipient(for: studio)
-        let canRequest = target != nil && !studio.diskChanged
-        let canCreate = studio.revision == nil && !studio.isDirty && !studio.diskChanged
+        let canRequest = target != nil && !studio.isBlocked
+        let canCreate = studio.revision == nil && !studio.isDirty && !studio.isBlocked
         return ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text(studio.hasStoryboard ? "Add your first scene" : "Start a storyboard")
@@ -61,7 +61,7 @@ struct MediaBoard: View {
                             .font(Theme.mono(10)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
                     }
                     Divider()
-                } else if !studio.diskChanged {
+                } else if !studio.isBlocked {
                     Text("Add the first scene or open a file from Library to start the cut.")
                         .foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
                 }

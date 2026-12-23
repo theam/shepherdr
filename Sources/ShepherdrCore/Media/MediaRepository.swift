@@ -16,6 +16,14 @@ public actor MediaRepository {
         public let project: MediaProject
         public let revision: String
         public let stamp: MediaFiles.Stamp
+        /// The exact bytes, the common ancestor of the next merge.
+        public let document: Data
+    }
+
+    /// The agent's list of generation tools. Absent or invalid means unknown, never an error.
+    public func providers() -> MediaProviders? {
+        guard let url = MediaFiles.resolve(MediaProviders.path, in: root), let data = try? readFile(url, limit: 1024 * 1024) else { return nil }
+        return try? JSONDecoder().decode(MediaProviders.self, from: data)
     }
 
     public func read() throws -> Snapshot? {
@@ -27,7 +35,7 @@ public actor MediaRepository {
         }
         let project = try JSONDecoder().decode(MediaProject.self, from: data)
         try project.validate()
-        return Snapshot(project: project, revision: MediaFiles.hash(data), stamp: stamp)
+        return Snapshot(project: project, revision: MediaFiles.hash(data), stamp: stamp, document: data)
     }
 
     public func catalog() throws -> MediaCatalog {
@@ -95,19 +103,135 @@ public actor MediaRepository {
 
     public func save(_ project: MediaProject, replacing revision: String?, frame: Data? = nil) throws -> String {
         try project.validate()
+        return try commit(project, frame: frame) { old in
+            guard old.map(MediaFiles.hash) == revision else {
+                throw MediaProblem("The project changed on disk. Save a copy of your edits or reload before saving.")
+            }
+            let data = try Self.encoded(project, preserving: old)
+            return (data, MediaFiles.hash(data))
+        }
+    }
+
+    public struct Sync: Sendable {
+        public let project: MediaProject
+        public let revision: String
+        public let stamp: MediaFiles.Stamp?
+        public let document: Data
+        /// Someone else's version found on disk, before any merge.
+        public let outside: Data?
+        /// The director's version, when both sides couldn't be combined into a valid storyboard.
+        public let setAside: Data?
+    }
+
+    /// Bring the disk and the editor together. The base is the last document both shared.
+    /// Without `writing` the disk stays untouched and only its changes come in.
+    public func synchronize(_ local: MediaProject, base: Data, writing: Bool, frame: Data? = nil) throws -> Sync {
+        try local.validate()
+        let missing = MediaProblem("storyboard.json is missing. Your copy stays on screen.")
+        let result: Combined
+        if writing {
+            result = try commit(local, frame: frame) { disk in
+                guard let disk else { throw missing }
+                let combined = try Self.combine(local, base: base, disk: disk)
+                return (combined.document, combined)
+            }
+        } else {
+            guard let disk = try document() else { throw missing }
+            var combined = try Self.combine(local, base: base, disk: disk)
+            combined.document = disk
+            result = combined
+        }
+        return Sync(project: result.project, revision: MediaFiles.hash(result.document),
+                    stamp: MediaFiles.Stamp(root.appendingPathComponent(Self.path)),
+                    document: result.document, outside: result.outside, setAside: result.setAside)
+    }
+
+    /// Put edits made during a write on top of its result.
+    public static func rebase(_ local: MediaProject, from base: MediaProject, onto result: MediaProject) -> MediaProject {
+        func json(_ project: MediaProject) throws -> Any { try JSONSerialization.jsonObject(with: encoded(project, preserving: nil)) }
+        guard let merged = try? MediaMerge.merge(base: json(base), ours: json(local), theirs: json(result)),
+              let data = try? JSONSerialization.data(withJSONObject: merged),
+              let project = try? JSONDecoder().decode(MediaProject.self, from: data), (try? project.validate()) != nil else { return local }
+        return project
+    }
+
+    /// The director chose the version on screen over a missing or invalid file.
+    public func overwrite(_ project: MediaProject) throws -> String {
+        try project.validate()
+        return try commit(project, frame: nil) { _ in
+            let data = try Self.encoded(project, preserving: nil)
+            return (data, MediaFiles.hash(data))
+        }
+    }
+
+    private struct Combined: Sendable {
+        var project: MediaProject
+        var document: Data
+        var outside: Data?
+        var setAside: Data?
+    }
+
+    private static func combine(_ local: MediaProject, base: Data, disk: Data) throws -> Combined {
+        let mine = try encoded(local, preserving: base)
+        guard disk != base else {
+            // Without an edit, leave the file as its author formatted it.
+            let old = try encoded(JSONDecoder().decode(MediaProject.self, from: base), preserving: base)
+            return Combined(project: local, document: mine == old ? disk : mine)
+        }
+        let theirs: MediaProject
+        do {
+            theirs = try JSONDecoder().decode(MediaProject.self, from: disk)
+            try theirs.validate()
+        } catch {
+            throw MediaProblem("storyboard.json has an error, so the last valid version stays on screen. \(reason(error))")
+        }
+        guard theirs.id == local.id else { throw MediaProblem("storyboard.json now holds another project. Reload to open it.") }
+        let old = try JSONDecoder().decode(MediaProject.self, from: base)
+        // Encode the three the same way, so an omitted default never counts as an edit.
+        let shared = try JSONSerialization.jsonObject(with: encoded(old, preserving: base))
+        let other = try JSONSerialization.jsonObject(with: encoded(theirs, preserving: disk))
+        let merged = MediaMerge.merge(base: shared, ours: try JSONSerialization.jsonObject(with: mine), theirs: other)
+        if MediaMerge.same(merged, other) { return Combined(project: theirs, document: disk, outside: disk) }
+        if let merged {
+            let data = try JSONSerialization.data(withJSONObject: merged, options: format)
+            if let result = try? JSONDecoder().decode(MediaProject.self, from: data), (try? result.validate()) != nil {
+                return Combined(project: result, document: data, outside: disk)
+            }
+        }
+        return Combined(project: theirs, document: disk, outside: disk, setAside: mine)
+    }
+
+    private static func reason(_ error: Error) -> String {
+        guard let error = error as? DecodingError else { return error.localizedDescription }
+        func at(_ context: DecodingError.Context, _ key: CodingKey? = nil) -> String {
+            (context.codingPath + (key.map { [$0] } ?? [])).map { $0.intValue.map(String.init) ?? $0.stringValue }.joined(separator: ".")
+        }
+        return switch error {
+        case .keyNotFound(let key, let context): "Missing \(at(context, key))."
+        case .typeMismatch(_, let context), .valueNotFound(_, let context): "Check \(at(context))."
+        case .dataCorrupted(let context): context.codingPath.isEmpty ? "It isn’t valid JSON." : "Check \(at(context))."
+        @unknown default: error.localizedDescription
+        }
+    }
+
+    private func commit<T>(_ project: MediaProject, frame: Data?, _ content: (Data?) throws -> (Data, T)) throws -> T {
         let base = open(root.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard base >= 0 else { throw MediaProblem("The project folder is unavailable.") }
         defer { close(base) }
-        guard flock(base, LOCK_EX | LOCK_NB) == 0 else {
-            throw MediaProblem("Another writer is saving this project. Try again.")
+        // The shepherdr command holds this lock for a moment on each write.
+        var attempts = 0
+        while flock(base, LOCK_EX | LOCK_NB) != 0 {
+            attempts += 1
+            guard errno == EWOULDBLOCK || errno == EINTR, attempts < 50 else {
+                throw MediaProblem("Another writer is saving this project. Try again.")
+            }
+            usleep(20_000)
         }
         // A concurrent process launch can briefly retain the open file description.
         // Release ownership here instead of waiting for its last descriptor to close.
         defer { _ = flock(base, LOCK_UN) }
         let old = try document()
-        let conflict = MediaProblem("The project changed on disk. Save a copy of your edits or reload before saving.")
-        guard old.map(MediaFiles.hash) == revision else { throw conflict }
-        let updated = try Self.encoded(project, preserving: old)
+        let (updated, result) = try content(old)
         guard updated.count <= Self.limit else { throw MediaProblem("The project document exceeds 16 MiB.") }
 
         if let frame {
@@ -126,11 +250,12 @@ public actor MediaRepository {
                 try MediaFiles.write(frame, as: name, in: frames, exclusive: true)
             }
         }
+        guard updated != old else { return result }
         // Check a second time after encoding. Other Shepherdr writers obey the directory lock.
         try MediaFiles.write(updated, as: Self.path, in: base, exclusive: old == nil) {
-            guard try document() == old else { throw conflict }
+            guard try document() == old else { throw MediaProblem("The project changed on disk while saving. Try again.") }
         }
-        return MediaFiles.hash(updated)
+        return result
     }
 
     /// Escape hatch when the document was edited concurrently. Never replace another file.
@@ -144,6 +269,8 @@ public actor MediaRepository {
 
     /// Keep extension fields from a newer writer, matching reordered shots and takes by ID.
     /// Comparing the original to its typed encoding distinguishes extras from removed optionals.
+    private static let format: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+
     static func encoded(_ project: MediaProject, preserving original: Data?) throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
@@ -154,7 +281,7 @@ public actor MediaRepository {
         let merged = merge(try JSONSerialization.jsonObject(with: original),
                            try JSONSerialization.jsonObject(with: encoder.encode(old)),
                            try JSONSerialization.jsonObject(with: next))
-        return try JSONSerialization.data(withJSONObject: merged, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return try JSONSerialization.data(withJSONObject: merged, options: format)
     }
 
     private static func merge(_ raw: Any, _ known: Any, _ next: Any) -> Any {

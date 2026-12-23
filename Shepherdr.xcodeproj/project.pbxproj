@@ -54,6 +54,36 @@
 			isa = PBXBuildFile;
 			fileRef = A0DEDA000000000000000027;
 		};
+		A0DEDA000000000000000049 = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/FolderWatcher.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA00000000000000004A = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA000000000000000049;
+		};
+		A0DEDA00000000000000004B = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaGenerationPanel.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA00000000000000004C = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA00000000000000004B;
+		};
+		A0DEDA00000000000000004D = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = "App/MediaHistorySheet.swift";
+			sourceTree = "<group>";
+		};
+		A0DEDA00000000000000004E = {
+			isa = PBXBuildFile;
+			fileRef = A0DEDA00000000000000004D;
+		};
 		A0DEDA000000000000000025 = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -656,6 +686,9 @@
 				A0DEDA000000000000000044,
 				A0DEDA000000000000000048,
 				A0DEDA000000000000000026,
+				A0DEDA00000000000000004A,
+				A0DEDA00000000000000004C,
+				A0DEDA00000000000000004E,
 				A0DEDA000000000000000002,
 				A0DEDA000000000000000004,
 				A0DEDA000000000000000006,
@@ -948,6 +981,9 @@
 				A0DEDA000000000000000043,
 				A0DEDA000000000000000047,
 				A0DEDA000000000000000025,
+				A0DEDA000000000000000049,
+				A0DEDA00000000000000004B,
+				A0DEDA00000000000000004D,
 				A0DEDA000000000000000001,
 				A0DEDA000000000000000003,
 				A0DEDA000000000000000005,

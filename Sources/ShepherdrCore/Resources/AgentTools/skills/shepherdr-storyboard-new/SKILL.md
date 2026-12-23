@@ -16,7 +16,8 @@ Work in the active session’s production folder. Keep all work local. Never run
    ```
 
 4. For a requested creation, repeat with `--write`. This assigns a permanent project UUID and creates `storyboard.json` exclusively. Never redirect a preview there. If a board appears concurrently, stop and preserve it. A preview request alone leaves the folder untouched.
-5. Review the saved file. Report provisional durations (four seconds each), missing media and any choices needing direction in the active session. Point the director to the right sidebar of this local session. Scenes opens individual edits and Preview plays the full video or presentation. `⌥⌘3` opens or closes the storyboard. Keep selections and approvals with the director.
+5. Review the saved file. Report provisional durations (four seconds each), missing media and any choices needing direction in the active session. Point the director to Storyboard in the right sidebar of this local session, which plays the cut and takes reviews. `⌥⌘3` opens or closes it. Shepherdr shows every later change to the file at once and keeps the previous versions, so keep updating it as the work advances.
+6. If the scenes will be generated, list this session’s generation tools and propose a method per scene, as “Generation tools” in `shepherdr-storyboard-review` explains. Reading a catalog is free. Generating needs the director’s approval.
 
 For a presentation, use `--presentation` and give each step the speaker controls its own scene. Put speaker notes in that scene’s `notes`. With `settings.playback` set to `presentation`, each scene defaults to `advance: "manual"`. Use `"auto"` only for timed steps. Omit the flag for `video` playback, which always advances automatically.
 
@@ -45,4 +46,6 @@ Array order controls the cut. Use unique string numbers such as `s02a`, `s02b`, 
 
 Use `lyrics: []` until timings are known. Cue starts are on the master timeline and cues must not overlap. Set `durationPolicy` to `longest` or `picture` and `lyricPosition` to `bottom`, `center` or `top`. A scene can set `clipAudio` to `auto`, `mute` or `mix`. Its optional `effects` array accepts `monochrome`, `fadeIn` and `fadeOut`. Keep project-relative media paths. Preserve review evidence in `storyboard/frames/` and agent proposals in `storyboard/inbox/`.
 
-For any later paid generation, ask the director to approve one operation with its provider, model, prompt, references, parameters, expected output and estimated cost. Ask again for each retry or variation.
+Link pictures and files to a scene in `assets`, with a `role`: `concept` (the scene’s master picture, one per scene, shown in the cut until there is a take), `frame`, `reference` or `source`. For example `{"id":"ref-1","path":"plates/s01.png","label":"Concept","role":"concept"}`.
+
+Reviews arrive later as batches: follow `shepherdr-storyboard-review`. The director approves each paid generation in Shepherdr, and only the batch prompt carries that approval. Outside a batch, ask the director to approve one operation with its provider, model, prompt, references and estimated cost, and ask again for each retry or variation.

@@ -17,7 +17,8 @@ AgentTools/
   skills/shepherdr/SKILL.md                sessions and handoffs
   skills/shepherdr-storyboard-new/SKILL.md
   skills/shepherdr-storyboard-import/SKILL.md
-  skills/shepherdr-storyboard-import/scripts/storyboard.py  optional local helper for both skills
+  skills/shepherdr-storyboard-review/SKILL.md
+  skills/shepherdr-storyboard-import/scripts/storyboard.py  optional local helper for the three skills
 ```
 
 On each machine, the installer writes:
@@ -185,7 +186,7 @@ swift test --filter "AgentTools|Letter|Mail"
 
 ## Slopcore Mode
 
-[Slopcore Mode](MEDIA.md#agent-contract) reads `storyboard.json` at the root of the local session's folder. A valid `shepherdr.storyboard/1` document adds Scenes and Preview to that session’s right sidebar. Kit v12 provides **shepherdr-storyboard-new** for a brief or an empty production and **shepherdr-storyboard-import** for a folder of existing assets. An agent can read either skill immediately with `shepherdr skill NAME`, including in a session started before installation. Plain `shepherdr skill` still prints the coordination instructions.
+[Slopcore Mode](MEDIA.md#agent-contract) reads `storyboard.json` at the root of the local session's folder. A valid `shepherdr.storyboard/1` document adds a Storyboard to that session’s right sidebar. Kit v13 provides **shepherdr-storyboard-new** for a brief or an empty production, **shepherdr-storyboard-import** for a folder of existing assets and **shepherdr-storyboard-review** for the director’s reviews and approved generations. An agent can read any of them immediately with `shepherdr skill NAME`, including in a session started before installation. Plain `shepherdr skill` still prints the coordination instructions.
 
 Run either command in the production root to inspect proposed JSON without changing the folder.
 
@@ -209,13 +210,28 @@ The document has `schema`, a stable project `id`, `settings`, ordered `scenes`, 
 {"id":"line-1","start":{"value":1,"timescale":1},"duration":{"value":2,"timescale":1},"text":"The runway lights are calling"}
 ```
 
-When the director chooses **Send Batch**, one Herdr prompt goes to the active local agent in this checkout. The ordered records include scene, cut and decoded source times when available. Larger batches list the selected IDs to read from `storyboard.json`. Work through all requested reviews and leave a distinct `storyboard/inbox/<unique-name>.json` reply for each `reviewID`, including blockers. Verify the source digest and any `storyboard/frames/` evidence before proposing a change. The director keeps control of the selected cut, resolution and paid generation. A busy agent’s batch waits in memory for that session. An uncertain send requires checking the session before trying again. The letters protocol, `open` attachment limits, courier trust settings and hold relationships stay the same.
+### Resolve reviews
+
+When the director chooses **Send**, one Herdr prompt goes to the active local agent in this checkout. It names the skill, the review IDs and the generations approved, and leaves the details to these commands, which run in the production root:
+
+| Command | What it does |
+| --- | --- |
+| `storyboard reviews [ID…]` | Prints those reviews as JSON. Without IDs, the ones the director sent, or every open one with `--all`. Each has the request, the director’s later comments, the moment, the frame and box, and the current state of the scene. |
+| `storyboard done ID --message TEXT [--file PATH]` | Hands a review back for validation. `--file` lets the director compare a result. |
+| `storyboard blocked ID --message TEXT` | Hands it back with the reason it couldn’t be done. |
+| `storyboard take SCENE PATH [--label TEXT]` | Adds a take and puts it in the cut. |
+| `storyboard asset SCENE PATH --role ROLE` | Links a `concept`, `frame`, `reference` or `source`. A new concept keeps the old one as a reference. |
+| `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt` and `--estimate`. |
+| `storyboard generated SCENE PATH` | Puts the result of an approved run in the cut. `--failed TEXT` reports why there is none. |
+| `storyboard providers` | Saves the generation tools of the session, read as JSON from standard input. |
+
+`SCENE` is a scene’s ID or number. Each command locks the project, reads the file again, changes only its own fields and replaces it whole, so it can run while the director edits. The agent can also edit `storyboard.json` directly. Shepherdr merges concurrent changes and keeps earlier versions for the director. Only the director closes a review, by accepting it. A rejected one returns in a later batch with a comment. A busy agent’s batch waits in memory for that session. The letters protocol, `open` attachment limits, courier trust settings and hold relationships stay the same.
 
 When there is an `overlay` on a review, optional PNG evidence includes what was visible in the edit. The record carries any timed line, position, scene effects and public card. The same source can be reviewed cleanly from **Original**.
 
 **Generation Tools → Ask for proposal** sends a `shepherdr.generation-brief/1` message with `authorization` set to `proposalOnly`. It identifies the project, optional scene, provider, output and brief. Only include a local reference when the director selected that option. The agent should respond in the session with a single costed proposal and stop. [Local MCP discovery](MEDIA.md#generation-tools) requires no provider connection.
 
-The skills instruct agents to request explicit approval before each paid generation. Include the provider, model, prompt, references, parameters, intended result and estimated cost. A retry or variation needs a new approval. These instructions guide agent behavior. The storyboard helper has no provider credentials or generation interface and cannot enforce spending through other tools.
+Paid runs need the director’s approval in Shepherdr. The batch prompt lists each approved scene with its provider, model, prompt and estimate, for one run with no retry or variation. No field of `storyboard.json` approves anything. Outside a batch, the skills tell agents to propose a method and wait. These instructions guide agent behavior. The storyboard helper has no provider credentials or generation interface and cannot enforce spending through other tools.
 
 ## Compass
 

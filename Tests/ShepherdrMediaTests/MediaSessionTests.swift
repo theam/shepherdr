@@ -49,6 +49,11 @@ private actor QueueClient: HerdrClient {
 struct MediaSessionTests {
     private let root = URL(fileURLWithPath: "/private/tmp/Orbit", isDirectory: true)
 
+    /// Models in tests use the default folder. Their boards must not end up among the user's versions.
+    @Test func testRunsKeepTheirHistoryOutOfTheUsersFolder() {
+        #expect(!MediaSessions.supportFolder.path.contains("com.theagilemonkeys"))
+    }
+
     @Test func aScriptOnlyFolderCanRequestAStoryboardWithoutSendingAnotherFoldersBrief() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = root.appendingPathComponent("first"), second = root.appendingPathComponent("second")
@@ -206,7 +211,7 @@ extension MediaSessionTests {
         return AgentRow(agent: agent, machineName: machine, isStale: stale)
     }
 
-    @Test func onlyLiveLocalStoryboardSessionsOfferScenesAndPreview() async throws {
+    @Test func onlyLiveLocalStoryboardSessionsOfferTheStoryboard() async throws {
         let folder = try localFolder()
         defer { try? FileManager.default.removeItem(at: folder) }
         let sessions = MediaSessions(), lead = row(in: folder)
@@ -228,7 +233,7 @@ extension MediaSessionTests {
         #expect(document?.project.shots.isEmpty == true)
         sessions.detected = await sessions.discovery.find(in: [folder.path])
         #expect(sessions.hasStoryboard(lead))
-        #expect(sessions.panels(for: lead) == standard + [.scenes, .preview])
+        #expect(sessions.panels(for: lead) == standard + [.storyboard])
         #expect(sessions.studio(for: lead) == nil)
         for other in [row(in: folder, machine: "remote"), row(in: folder, stale: true),
                       row(in: folder, launching: true), row(in: folder, pane: ""),
@@ -269,9 +274,7 @@ extension MediaSessionTests {
         sessions.trim()
         #expect(sessions.enabled.isEmpty && sessions.hasEdits(for: lead))
         #expect(sessions.editor(at: folder) === studio && studio.shot?.title == "Work in progress")
-        #expect(try await MediaRepository(root: folder).read()?.project.shots.isEmpty == true)
-        studio.save()
-        await studio.waitForJob()
+        await studio.flush()
         sessions.trim()
         #expect(sessions.editors.isEmpty)
     }
@@ -328,8 +331,10 @@ extension MediaSessionTests {
         studio.checkDisk()
         sessions.detected = await sessions.discovery.find(in: [folder.path])
         sessions.reconcile([lead.id: lead], checked: [folder.path])
-        #expect(sessions.studio(for: lead) === studio && studio.diskChanged && !studio.canSave)
-        #expect(sessions.panels(for: lead).contains(.scenes))
+        #expect(sessions.studio(for: lead) === studio && studio.diskChanged)
+        await studio.follow()
+        #expect(studio.diskProblem != nil && !studio.canSave)
+        #expect(sessions.panels(for: lead).contains(.storyboard))
         let replacement = row(in: folder, pane: "p2")
         sessions.reconcile([lead.id: replacement], checked: [folder.path])
         sessions.trim()
@@ -377,7 +382,7 @@ extension MediaSessionTests {
         #expect(workspace.panel == nil && browser.selected === page)
         workspace.toggle(.browser)
         #expect(workspace.showsResources && browser.selected === page)
-        workspace.openingStoryboard = .scenes
+        workspace.openingStoryboard = .storyboard
         workspace.toggleResources()
         #expect(workspace.panel == .browser && workspace.openingStoryboard == nil)
         #expect(!workspace.showsResources && browser.selected === page && browser.tabs.count == 2)
@@ -472,11 +477,11 @@ extension MediaSessionTests {
         #expect(workspace.panel == .browser && workspace.browser.selected === tab)
         workspace.toggle(.browser)
         #expect(workspace.panel == nil)
-        workspace.openingStoryboard = .preview
+        workspace.openingStoryboard = .storyboard
         workspace.files.open(script)
         let file = try #require(workspace.files.selected)
         #expect(workspace.panel == .files && workspace.openingStoryboard == nil)
-        workspace.openingStoryboard = .scenes
+        workspace.openingStoryboard = .storyboard
         workspace.browser.newTab()
         #expect(workspace.openingStoryboard == nil && workspace.panel == .browser)
         #expect(workspace.browser.tabs.first === tab && workspace.files.selected === file)
@@ -573,38 +578,35 @@ extension MarkdownEditorTests {
         #expect(!liveConnections.isEmpty && liveConnections.allSatisfy { $0 == context.target })
         workspace.toggle(.files)
         try await settle { workspace.panel == .files }
-        model.toggleStoryboardPanel(.preview, for: row.id)
+        model.toggleStoryboardPanel(.storyboard, for: row.id)
         #expect(model.mediaSessions.activating == nil && workspace.panel == .files)
         model.mediaSessions.detected.insert(folder.path)
         // A slow validation must not move the session back to the storyboard.
-        model.toggleStoryboardPanel(.scenes, for: row.id)
-        #expect(workspace.openingStoryboard == .scenes)
+        model.toggleStoryboardPanel(.storyboard, for: row.id)
+        #expect(workspace.openingStoryboard == .storyboard)
         workspace.show(.browser)
         try await settle { model.mediaSessions.activating == nil }
         #expect(workspace.panel == .browser && workspace.showsResources && model.slopcoreStudio == nil)
         workspace.browser.newTab()
-        // Open Preview directly, without opening Scenes first.
-        model.toggleStoryboardPanel(.preview, for: row.id)
-        try await settle { workspace.panel == .preview && model.slopcoreStudio?.playback.canInspectCut == true }
+        model.toggleStoryboardPanel(.storyboard, for: row.id)
+        try await settle { workspace.panel == .storyboard && model.slopcoreStudio?.playback.canInspectCut == true }
         let studio = try #require(model.slopcoreStudio)
         defer { studio.playback.reset() }
         #expect(studio.surface == .finalCut && model.showsStoryboard && !model.canSplit)
-        model.toggleStoryboardPanel(.scenes, for: row.id)
-        try await settle { workspace.panel == .scenes && studio.surface == .scene }
         model.toggleBrowser()
         try await settle { workspace.panel == .browser }
         #expect(model.slopcoreStudio === studio && model.activeTerminal === holder.store)
         #expect(!model.showsStoryboard && model.canSplit)
         model.openLink(script, from: row.id, external: false)
         try await settle { workspace.panel == .files && workspace.files.selected?.document?.text == "# Orbit" }
-        model.toggleStoryboardPanel(.preview, for: row.id)
-        try await settle { studio.playback.canInspectCut && workspace.panel == .preview }
+        model.toggleStoryboardPanel(.storyboard, for: row.id)
+        try await settle { studio.playback.canInspectCut && workspace.panel == .storyboard }
         #expect(model.focusedID == row.id && studio.recipient?.id == row.id)
         #expect(workspace.browser.tabs.count == 1 && workspace.files.tabs.count == 1)
-        model.toggleStoryboardPanel(.preview, for: row.id)
+        model.toggleStoryboardPanel(.storyboard, for: row.id)
         try await settle { model.slopcoreStudio == nil && workspace.panel == nil }
         model.toggleSlopcore(row.id)
-        try await settle { model.slopcoreStudio === studio && workspace.panel == .scenes }
+        try await settle { model.slopcoreStudio === studio && workspace.panel == .storyboard }
         model.toggleSlopcore(row.id)
         try await settle { model.slopcoreStudio == nil && workspace.panel == nil }
         #expect(holder.store.status == .interactive && model.activeTerminal === holder.store)
