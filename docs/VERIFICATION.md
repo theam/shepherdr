@@ -1,5 +1,14 @@
 # Verification
 
+## Keys with Shift, Option and Control (unreleased)
+
+Validated on 2026-12-23 on macOS 26.6 with Herdr 0.9.5. Some shortcuts of Claude Code and Codex, such as Control-Return, did nothing in Shepherdr.
+
+- **The cause.** The keys never left the app. Key events fed to the terminal view showed that SwiftTerm 1.10.1 sent nothing for Control with Return, Delete, ↑, ↓, `/`, `-` or a digit, nor for Option-↑ and Option-↓, or Home with any modifier. Shift-arrows, Control-← and Control-→, and Control with a letter did work, so it depended on the shortcut.
+- **What programs expect.** In a scratch home with a Herdr server of its own, three stand-ins logged the bytes they read: one with Claude Code's keyboard modes (`ESC[>1u`, `ESC[>4;2m`), one with Codex's (`ESC[>7u`) and one with none. `herdr pane send-keys` gave the first two `ESC[13;5u` for Control-Return and the third `CR`.
+- **Through Shepherdr.** Key events went through the app's own view, store and `herdr` connection to each stand-in. Control-Return, Control-Delete and Control-`/` arrived as Herdr encodes them for that mode; Shift-←, Option-↑, Control-↑ and Shift-Home arrived the same in all three. Shift-Return, Control-C and Return arrived as before.
+- **Not checked by hand:** real Claude Code and Codex, which were not run. That they parse key reports comes from Codex 0.177.3's source and from the pattern in Claude Code 2.1.357's binary.
+
 ## Scrolling Codex where the pointer is (unreleased)
 
 Validated on 2026-12-21 on macOS 26.6 with Herdr 0.9.5. A Codex session that had been working for a while wouldn't scroll in Shepherdr, and resizing the window didn't help.

@@ -114,6 +114,9 @@ public struct TerminalSurface: NSViewRepresentable {
     /// Whether focus requests and showing it give it the keyboard: one of several terminals shown
     /// side by side gets it only when it is the one you work in.
     let takesFocus: Bool
+    /// Whether the program shown reads extended key reports (`ESC [ … u`), as Claude Code and Codex
+    /// do: Herdr doesn't tell its clients which keyboard mode a program asked for.
+    let readsKeyReports: Bool
     /// You pressed the mouse in the terminal, which then has the keyboard.
     let onFocus: (() -> Void)?
     /// ⌘W while it has the keyboard closes it, rather than the window; nil leaves ⌘W to the window.
@@ -130,7 +133,8 @@ public struct TerminalSurface: NSViewRepresentable {
     let onDropFiles: ((_ files: [URL]) -> Void)?
 
     public init(holder: TerminalHolder, palette: TerminalPalette, font: NSFont, focusRequest: Int = 0,
-                takesFocus: Bool = true, onFocus: (() -> Void)? = nil, onClose: (() -> Void)? = nil,
+                takesFocus: Bool = true, readsKeyReports: Bool = false,
+                onFocus: (() -> Void)? = nil, onClose: (() -> Void)? = nil,
                 resolveFile: @escaping (_ path: String) -> URL? = { _ in nil },
                 resolveSession: @escaping (_ row: [Character], _ column: Int) -> URL? = { _, _ in nil },
                 onResources: @escaping (_ found: [SessionResource]) -> Void = { _ in },
@@ -141,6 +145,7 @@ public struct TerminalSurface: NSViewRepresentable {
         self.font = font
         self.focusRequest = focusRequest
         self.takesFocus = takesFocus
+        self.readsKeyReports = readsKeyReports
         self.onFocus = onFocus
         self.onClose = onClose
         self.resolveFile = resolveFile
@@ -163,6 +168,7 @@ public struct TerminalSurface: NSViewRepresentable {
         view.onDropFiles = onDropFiles
         view.onPress = onFocus
         view.onClose = onClose
+        view.readsKeyReports = readsKeyReports
         if holder.palette != palette {
             holder.palette = palette
             Self.apply(palette, to: view)
@@ -248,8 +254,9 @@ public final class TerminalContainer: NSView {
 
 /// SwiftTerm's view with Shepherdr's interactions: clicking a link opens it (⌘-click: in the
 /// default browser), other clicks reach programs that read the mouse, Shift-Return inserts a new
-/// line in agent TUIs instead of submitting, ⌘ and ⌥ with the arrows and delete keys edit the
-/// line as in macOS text fields, and selecting text copies it.
+/// line in agent TUIs instead of submitting, keys with Shift, Option or Control reach the program,
+/// ⌘ and ⌥ with the arrows and delete keys edit the line as in macOS text fields, and selecting
+/// text copies it.
 public final class ConsoleTerminalView: SwiftTerm.TerminalView {
     var openLink: ((_ url: URL, _ external: Bool) -> Void)?
     var resolveFile: ((_ path: String) -> URL?)?
@@ -267,6 +274,8 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
     var onPress: (() -> Void)?
     /// ⌘W closes the terminal, when set.
     var onClose: (() -> Void)?
+    /// Whether the program reads extended key reports; see `TerminalSurface`.
+    var readsKeyReports = false
     /// Lines the wheel turned that are not sent yet; fractions wait for more turning.
     private var pendingScroll: CGFloat = 0
     /// The cell the pointer was over when the wheel last turned.
@@ -710,7 +719,7 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
                 onClose()
                 return nil
             }
-            guard let bytes = Self.sequence(for: event) else { return event }
+            guard let bytes = Self.sequence(for: event, keyReports: self.readsKeyReports) else { return event }
             self.terminalDelegate?.send(source: self, data: bytes[...])
             return nil
         }
@@ -735,8 +744,8 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
 
     /// Keys that edit the line as they do in macOS text fields, sent as the Meta (Escape-prefixed)
     /// and Control keys that agents and shells read; Option otherwise types characters. SwiftTerm
-    /// would move a word on ⌘← and ⌘→, and send nothing on ⌘⌫ or Shift-arrows.
-    static func sequence(for event: NSEvent) -> [UInt8]? {
+    /// would move a word on ⌘← and ⌘→, and send nothing on ⌘⌫.
+    static func sequence(for event: NSEvent, keyReports: Bool = false) -> [UInt8]? {
         let flags = event.modifierFlags.intersection([.shift, .control, .option, .command])
         switch (event.keyCode, flags) {
         // Claude Code, Codex and Gemini read ESC-Return (Alt-Return) as a new line; Return submits.
@@ -748,14 +757,42 @@ public final class ConsoleTerminalView: SwiftTerm.TerminalView {
         case (124, .command): return [5] // Control-E: the end of the line
         case (51, .command): return [21] // Control-U: delete to the start of the line
         case (117, .command): return [11] // Control-K: delete to the end of the line
-        // Shift-arrows, as xterm sends them, which Codex asks for in its questions. SwiftTerm reads
-        // them as selection commands and sends nothing.
-        case (126, .shift): return Array("\u{1b}[1;2A".utf8)
-        case (125, .shift): return Array("\u{1b}[1;2B".utf8)
-        case (124, .shift): return Array("\u{1b}[1;2C".utf8)
-        case (123, .shift): return Array("\u{1b}[1;2D".utf8)
-        default: return nil
+        default: return modifiedSequence(for: event, flags: flags, keyReports: keyReports)
         }
+    }
+
+    /// Keys pressed with Shift, Option or Control that SwiftTerm drops: it reads some as text-editing
+    /// commands it doesn't handle, such as Shift-← or Option-↑, and has no code for others, such as
+    /// Control-Return. Nil leaves the key to SwiftTerm.
+    ///
+    /// Arrows and their neighbors have one encoding with modifiers, whatever keyboard mode the program
+    /// asked for. Return, Delete and symbols with Control don't: a program that reads key reports gets
+    /// one, and any other what a terminal without them sends, which is what Herdr sends in each case.
+    private static func modifiedSequence(for event: NSEvent, flags: NSEvent.ModifierFlags, keyReports: Bool) -> [UInt8]? {
+        guard !flags.isEmpty, !flags.contains(.command) else { return nil }
+        let control = flags.contains(.control), option = flags.contains(.option)
+        let modifiers = 1 + (flags.contains(.shift) ? 1 : 0) + (option ? 2 : 0) + (control ? 4 : 0)
+        func report(_ code: Int, _ modifiers: Int) -> [UInt8] { Array("\u{1b}[\(code);\(modifiers)u".utf8) }
+        let cursorKeys: [UInt16: String] = [126: "A", 125: "B", 124: "C", 123: "D", 115: "H", 119: "F"]
+        if let final = cursorKeys[event.keyCode] { return Array("\u{1b}[1;\(modifiers)\(final)".utf8) }
+        switch event.keyCode {
+        case 117: return Array("\u{1b}[3;\(modifiers)~".utf8) // forward delete
+        case 116 where flags != .shift: return Array("\u{1b}[5;\(modifiers)~".utf8) // page up
+        case 121 where flags != .shift: return Array("\u{1b}[6;\(modifiers)~".utf8) // page down
+        case 36, 76:
+            if control, keyReports { return report(13, modifiers) }
+            return option ? [27, 13] : [13]
+        case 51 where control || flags == [.shift, .option]:
+            if control, keyReports { return report(127, modifiers) }
+            return (option ? [27] : []) + [control ? 8 : 127]
+        default: break
+        }
+        // Control with a symbol or a digit. SwiftTerm has the ones with a control character.
+        guard control, let text = event.charactersIgnoringModifiers?.unicodeScalars, text.count == 1, let key = text.first,
+              (0x21...0x7E).contains(key.value), !key.properties.isAlphabetic, !"[\\]^_6".unicodeScalars.contains(key) else { return nil }
+        // The symbol already tells whether Shift made it: "/" is Shift-7 on some keyboards.
+        if keyReports { return report(Int(key.value), flags.contains(.shift) ? modifiers - 1 : modifiers) }
+        return key == "/" ? [0x1F] : nil
     }
 
     /// The link at a point in this view: one an agent marked up explicitly, a plain-text URL, the

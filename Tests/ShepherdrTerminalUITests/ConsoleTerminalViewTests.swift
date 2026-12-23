@@ -32,7 +32,6 @@ struct ConsoleTerminalViewTests {
         #expect(ConsoleTerminalView.sequence(for: key(36, "\r", .shift)) == [27, 13])
         #expect(ConsoleTerminalView.sequence(for: key(36, "\r", .option)) == [27, 13])
         #expect(ConsoleTerminalView.sequence(for: key(36, "\r", [])) == nil)
-        #expect(ConsoleTerminalView.sequence(for: key(123, "\u{F702}", arrows.union([.option, .shift]))) == nil)
         // ⌘← and ⌘→ go to the start and end of the line, ⌘⌫ and ⌘⌦ delete to them.
         #expect(ConsoleTerminalView.sequence(for: key(123, "\u{F702}", arrows.union(.command))) == [1])
         #expect(ConsoleTerminalView.sequence(for: key(124, "\u{F703}", arrows.union(.command))) == [5])
@@ -49,6 +48,53 @@ struct ConsoleTerminalViewTests {
         #expect(ConsoleTerminalView.sequence(for: key(123, "\u{F702}", arrows)) == Array("\u{1b}[1;2D".utf8))
         // Plain arrows stay SwiftTerm's, which follows the program's cursor-key mode.
         #expect(ConsoleTerminalView.sequence(for: key(126, "\u{F700}", [.function, .numericPad])) == nil)
+    }
+
+    private func typed(_ code: UInt16, _ character: String, _ flags: NSEvent.ModifierFlags, reports: Bool) -> String? {
+        ConsoleTerminalView.sequence(for: key(code, character, flags), keyReports: reports)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    @Test(arguments: [true, false]) func keysThatMoveCarryTheirModifiersWhateverTheProgramReads(reports: Bool) {
+        let arrows: NSEvent.ModifierFlags = [.function, .numericPad]
+        #expect(typed(126, "\u{F700}", arrows.union(.control), reports: reports) == "\u{1b}[1;5A")
+        #expect(typed(126, "\u{F700}", arrows.union(.option), reports: reports) == "\u{1b}[1;3A")
+        #expect(typed(123, "\u{F702}", arrows.union([.option, .shift]), reports: reports) == "\u{1b}[1;4D")
+        #expect(typed(124, "\u{F703}", arrows.union([.control, .shift]), reports: reports) == "\u{1b}[1;6C")
+        #expect(typed(115, "\u{F729}", [.function, .shift], reports: reports) == "\u{1b}[1;2H")
+        #expect(typed(119, "\u{F72B}", [.function, .control], reports: reports) == "\u{1b}[1;5F")
+        #expect(typed(117, "\u{F728}", [.function, .control], reports: reports) == "\u{1b}[3;5~")
+        #expect(typed(116, "\u{F72C}", [.function, .control], reports: reports) == "\u{1b}[5;5~")
+        #expect(typed(121, "\u{F72D}", [.function, .option], reports: reports) == "\u{1b}[6;3~")
+        // Caps Lock is no modifier.
+        #expect(typed(123, "\u{F702}", arrows.union([.shift, .capsLock]), reports: reports) == "\u{1b}[1;2D")
+    }
+
+    @Test func controlKeysReachAgentsAsKeyReports() {
+        #expect(typed(36, "\r", .control, reports: true) == "\u{1b}[13;5u")
+        #expect(typed(76, "\u{3}", [.control, .numericPad], reports: true) == "\u{1b}[13;5u")
+        #expect(typed(36, "\r", [.control, .shift], reports: true) == "\u{1b}[13;6u")
+        #expect(typed(51, "\u{7F}", .control, reports: true) == "\u{1b}[127;5u")
+        #expect(typed(44, "/", .control, reports: true) == "\u{1b}[47;5u")
+        // "/" is Shift-7 on a Spanish keyboard: still Control-/.
+        #expect(typed(26, "/", [.control, .shift], reports: true) == "\u{1b}[47;5u")
+        #expect(typed(27, "-", .control, reports: true) == "\u{1b}[45;5u")
+        // Shift-Return and Option-Return stay the new line every agent reads.
+        #expect(typed(36, "\r", .shift, reports: true) == "\u{1b}\r")
+        #expect(typed(36, "\r", [.option, .shift], reports: true) == "\u{1b}\r")
+        // SwiftTerm sends these control characters itself, and ⌘ belongs to the menus.
+        for (code, character) in [(8, "c"), (30, "]"), (33, "["), (49, " ")] as [(UInt16, String)] {
+            #expect(typed(code, character, .control, reports: true) == nil)
+        }
+        #expect(typed(36, "\r", [.command, .control], reports: true) == nil)
+    }
+
+    @Test func controlKeysReachOtherProgramsAsPlainTerminalsSendThem() {
+        #expect(typed(36, "\r", .control, reports: false) == "\r")
+        #expect(typed(36, "\r", [.control, .option], reports: false) == "\u{1b}\r")
+        #expect(typed(51, "\u{7F}", .control, reports: false) == "\u{8}")
+        #expect(typed(44, "/", .control, reports: false) == "\u{1f}")
+        #expect(typed(18, "1", .control, reports: false) == nil)
     }
 
     @Test func optionTypesWhatTheKeyboardLayoutGives() {

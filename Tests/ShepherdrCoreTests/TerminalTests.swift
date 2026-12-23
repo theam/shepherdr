@@ -630,3 +630,11 @@ private actor MockTerminalClient: HerdrTerminalClient {
         #expect(TerminalLinks.url(in: rows, row: 3, column: 2) == nil)
     }
 }
+
+@Test(arguments: [("claude", true), ("codex", true), ("gemini", false), ("shell", false)])
+func onlyAgentsKnownToReadKeyReportsGetThem(kind: String, reads: Bool) {
+    let agent = Agent(id: .init(machineID: "local", terminalID: "term"), name: kind, kind: kind, state: .idle, reportedState: "idle",
+                      workspaceID: "w1", workspaceName: "Orchard", tabID: "w1:t1", tabName: "1", paneID: "w1:p1", directory: nil,
+                      project: nil, summary: nil, isLaunchPending: false)
+    #expect(agent.readsKeyReports == reads)
+}
