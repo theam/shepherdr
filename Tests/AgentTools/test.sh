@@ -253,7 +253,7 @@ JSON
     done
     run_outside storyboard generated s02 renders/run.mp4
     [ "$status" -ne 0 ] || problem "reported a run nobody approved"
-    run_outside storyboard done nobody --message x
+    run_outside storyboard 'done' nobody --message x
     [ "$status" -ne 0 ] || problem "answered an unknown review"
     cmp -s "$home/original" "$board" || problem "a refused command changed the board"
     run_outside storyboard take S01 renders/new.mp4 --label 'Warm' --start 0.5
@@ -262,7 +262,7 @@ JSON
     expect_status 0
     run_outside storyboard method s02 --prompt 'Lluvia'
     expect_status 0
-    run_outside storyboard done r1 --message 'Más cálido' --file renders/new.mp4
+    run_outside storyboard 'done' r1 --message 'Más cálido' --file renders/new.mp4
     expect_status 0
     run_outside storyboard blocked r2 --message 'No plate'
     expect_status 0

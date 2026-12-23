@@ -1679,7 +1679,7 @@ final class MediaStudio {
         do {
             // An earlier batch may have edited the storyboard in the meantime.
             try await persist()
-            func unchanged() -> Bool {
+            let unchanged: @MainActor @Sendable () -> Bool = { [self] in
                 let current = Dictionary(uniqueKeysWithValues: project.reviews.map { ($0.id, $0) })
                 return queue.first?.batch.id == batch.id && recipient == target && target.root == root &&
                     batch.reviews.allSatisfy { current[$0.id] == $0 } &&
