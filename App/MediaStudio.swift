@@ -250,6 +250,9 @@ final class MediaStudio {
             initial.assignSceneNumbers()
             try initial.validate()
             let proposals = inspecting ? nil : await repo.inbox(for: initial)
+            let toolsStamp = MediaFiles.Stamp(repo.root.appendingPathComponent(MediaProviders.path))
+            let tools = inspecting ? nil : await repo.providers()
+            // Read everything first. A pause from here on would show half of each project.
             playback.reset()
             if isSending { cancelPendingReviews() }
             repository = repo
@@ -260,11 +263,10 @@ final class MediaStudio {
             document = snapshot?.document
             diskProblem = nil
             failedStamp = nil
-            providers = inspecting ? nil : await repo.providers()
-            providersStamp = MediaFiles.Stamp(repo.root.appendingPathComponent(MediaProviders.path))
+            providers = tools
+            providersStamp = toolsStamp
             watcher = nil
             history = nil
-            if let snapshot { await startHistory(of: snapshot.document) }
             creationMode = initial.settings.playback
             timeline = MediaTimeline(initial.shots)
             revision = snapshot?.revision
@@ -297,6 +299,7 @@ final class MediaStudio {
             storyboardBrief = ""
             checkDisk()
             whenOpened?()
+            if let snapshot { await startHistory(of: snapshot.document) }
         }
     }
 
