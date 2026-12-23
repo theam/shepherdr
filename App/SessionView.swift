@@ -140,6 +140,7 @@ struct SessionView: View {
         return TerminalSurface(holder: holder, palette: Theme.terminal,
                                font: ConsoleFonts.font(family: fontFamily, size: fontSize, ligatures: ligatures),
                                focusRequest: model.terminalFocusRequest, takesFocus: pane == paneID,
+                               readsKeyReports: model.context(for: pane)?.agent?.agent.readsKeyReports ?? false,
                                onFocus: split ? { [model, id] in model.focusPane(pane, in: id) } : nil,
                                onClose: split && pane != id ? { [model] in model.requestCloseSplit(pane) } : nil,
                                resolveFile: { [model] path in model.file(at: path, for: pane) },

@@ -73,6 +73,10 @@ public struct Agent: Identifiable, Equatable, Sendable {
     /// The agent's own conversation, such as `claude:<session ID>`, when Herdr's integration for it
     /// reported one: Herdr resumes it from there after its server restarts.
     public var conversation: String? = nil
+
+    /// Whether the agent reads extended key reports (`ESC [ … u`), which tell Control-Return from Return.
+    /// Only agents whose parser was checked: another would show a report as text.
+    public var readsKeyReports: Bool { ["claude", "codex"].contains(kind) }
 }
 
 /// The Git checkout a workspace works in, as Herdr reports it: the repository's main checkout or
