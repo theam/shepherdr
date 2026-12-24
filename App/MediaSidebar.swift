@@ -205,8 +205,8 @@ struct MediaSidebar: View {
                             .font(Theme.mono(9)).lineLimit(1).truncationMode(.middle)
                     }
                 }
-                if !selected, studio.playback.a != nil, file.lfsSHA256 == nil {
-                    Button("B") { studio.playback.compare(MediaTake(path: file.path), in: studio.root, offset: .zero) }
+                if !selected, studio.canCompare, file.lfsSHA256 == nil, file.kind != .audio || studio.playback.a?.kind == .audio {
+                    Button("B") { studio.compare(file: file.path) }
                         .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
                         .help("Compare at the same source time")
                 }
@@ -221,8 +221,7 @@ struct MediaSidebar: View {
                         Button("As Reference") { studio.linkReferences([url], to: shot.id, as: .reference) }
                     }
                 }
-                Button("Compare as B") { studio.playback.compare(MediaTake(path: file.path), in: studio.root, offset: .zero) }
-                    .disabled(studio.playback.a == nil || studio.playback.isCut)
+                Button("Compare as B") { studio.compare(file: file.path) }.disabled(!studio.canCompare)
                 Button("Show in Finder") {
                     if let root = studio.root, let url = MediaFiles.resolve(file.path, in: root) {
                         NSWorkspace.shared.activateFileViewerSelecting([url])

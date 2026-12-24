@@ -11,7 +11,7 @@ Open **Storyboard** from the session’s right sidebar. It appears below **Brows
 - **A session with a clapperboard.** Open it in **Agents** and select **Storyboard**. **Session → Open Storyboard** and **⌥⌘3** do the same. Detection alone leaves the terminal open. Type `slopcore` in **⌘T** to find other matching sessions.
 - **A session without a clapperboard.** Right-click a live local agent and choose **Prepare Storyboard…**. This uses the agent you picked. The same action is in the **Session** menu. A local shell’s **Open as Production Folder…** follows the folder flow.
 - **A folder.** Choose **File → Open Production Folder…** (**⌘O**). Shepherdr checks the local queue for the exact directory. It prefers the selected agent, reuses a sole match or asks you to choose. If none exists, it starts an ordinary agent in the queue. The picker names the default, drawn from New Session, the most common supported kind or Claude. An unavailable queue blocks creation until you reconnect.
-- **A file or folder to inspect.** **File → Inspect Media…** gives you a temporary viewer and comparisons without starting an agent. For editing or feedback, open the production folder with a session.
+- **A file or folder to inspect.** **File → Inspect Media…** gives you a temporary viewer and side-by-side comparisons without starting an agent. For editing or feedback, open the production folder with a session.
 
 Open a link from the terminal to switch to **Browser** or [**Files**](GUIDE.md#files) while keeping Slopcore active. Return to the same tab to resume the paused playhead. **⇧⌘N** proposes another session in this folder. Starting another local agent here from Slopcore Mode opens the same board with that agent. Each session remembers its panel independently while the app is running. Two agents in the same folder share one working edit and playhead. Other folders and worktrees have separate edits. Remote agents cannot open this local mode.
 
@@ -47,6 +47,7 @@ While writing, **⌘S** saves that document independently. **File → Inspect Me
 2. **Read the scene.** The panel on the right has two views. **Scene** follows the playhead: intent, reviews, how it is generated, pictures and files, takes and earlier edits. Click a scene to see its details. **Queue** lists what is pending in the whole cut. The pencil edits number, title, intent, duration, sound and effects. In a narrow split the details sit below the picture.
 3. **Set its pictures.** A scene has one **concept**, its master picture, which fills the cut until there is a take. **Frames** belong to the shot, **References** guide the work, and **Sources** are the files that make it, such as a Blender scene or a script. Right-click an item to move it. A new concept keeps the old one as a reference.
 4. **Compare with the original.** **Original** opens the full take at the matching source sample. On a card with an audible cue it opens the cue. In the music tail it opens the full song. The cyan strip marks used time. **Back to Cut** returns to the moment you left. To trim, mark **In** and **Out** on a paused source and choose **Trim Scene to Range**. **Library** opens other files. Add one with **+ Take**.
+   - **Side by side.** The two-pane button beside **Original** puts a second picture or clip next to what you are watching: the previous or next scene, any other scene, another take or a previous edit. The **B** buttons in **Library** and **Takes**, and **Compare with** in a scene’s menu, do the same. See [Compare side by side](#compare-side-by-side).
 5. **Split.** The scissors divide a scene into equal parts. **Split Here** divides at a paused playhead. For example, `S02` split in three becomes `s02a`, `s02b` and `s02c`. The next scene retains its number. Clip in points advance, held images stay fixed and the total duration stays intact. Only the outside edges keep their fades and only the last child inherits a speaker stop. The original stays under **Previous edits**.
 6. **Add reviews.** Press **R** or **Review** to comment on the paused moment. Right-click a scene and choose **Add Review…** to comment on all of it. Use the waveform button for the soundtrack. For a box or interval, choose **Original**, then draw or mark a range. If you already reviewed the same frame, range or scene, the sheet shows it and **Add to This** extends it. Marks on the timeline and the scenes show where the reviews are and their status.
 7. **Send.** **Send** lists the new reviews and the scenes you approved to generate. There is nothing to select: whatever is new goes. The agent gets one short prompt and reads the details with the `shepherdr` command. A busy agent gets the batch when it’s ready. Keep reviewing meanwhile.
@@ -95,6 +96,20 @@ Choose **Presentation** at setup or in the storyboard settings. Use a scene for 
 - Both formats render each group through a stop as a separate 720p MP4, so a pause cannot play the next syllable or picture. A step must last at least one draft frame. Neither export requires a server, original project, provider or Shepherdr installation.
 - The player opens cued and silent. Click the picture or use Space, → or Page Down to play the cued step or advance. ← / Page Up cues the previous step. **P** pauses or resumes, **R** replays, **M** mutes and **F** requests full screen. Home and End cue the first and last steps. Append `#3` to the URL to open on step three. Still frames, titles, effects and captions are baked into the MP4s.
 - Use **Export Continuous MP4…** for a film of the same cut without speaker stops. Switching back to **Video** also ignores stops while preserving the per-scene choices.
+
+## Compare side by side
+
+A is on the left and B on the right. The main controls move A. The row marked **B** has its own playhead and frame steps.
+
+![The end of s01 beside the start of s02](assets/media-compare.png)
+
+- **Continuity between scenes.** Two consecutive scenes open where they meet: the last frame of the first beside the first frame of the second. **Cut** returns to that point and **Starts** puts both at their first frame in the cut. Other pairs open at their starts. The earlier scene is always A.
+- **Versions of a scene.** A take or a previous edit opens at the same moment of the scene. A file from the Library opens at the same time of the file.
+- **Moving together or apart.** With the link on, A and B keep their distance, and moving B sets a new one. With it off, A moves alone. Play always runs both. The sound comes from A until you choose the speaker on B.
+- **Swap** exchanges the sides, for example to scrub or review the other one. It is off while a review is open, because its source stays as A.
+- **Use B in Cut** appears for takes, edits and files, not for another scene’s clip. **Back to Cut** returns to the moment you left.
+
+The comparison shows the files, without the cut’s captions and effects. A scene with only a card has no picture to compare.
 
 ## Generate a scene
 
