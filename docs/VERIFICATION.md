@@ -1,5 +1,13 @@
 # Verification
 
+## Comparing side by side (unreleased)
+
+Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media.
+
+- **Frames.** Tests read the decoded time of both sides. Two consecutive scenes, each using part of a longer file, opened on the last and first frames of the parts in the cut. B stayed on its frame while A moved alone, and kept its distance once linked. Swapping kept both frames, and **Back to Cut** returned to the starting moment.
+- **Layouts.** Rendered [two scenes](assets/media-compare.png), a clip beside a still, and the panel at 560 points with the Library open.
+- **Not checked by hand:** clicks in the real app, and playing two large clips at once.
+
 ## Storyboard queue and prepared scenes (unreleased)
 
 Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media and a simulated agent.

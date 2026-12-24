@@ -83,6 +83,7 @@ App/                              SwiftUI presentation: queue sidebar, work area
   FolderWatcher.swift             FSEvents for the open production folder
   MediaBoard.swift                Storyboard setup, first scene and scene splitting
   MediaPlayback.swift             Source, comparison and draft playback with independent clocks
+  MediaComparison.swift           Two sides of the viewer: where they start, the B controls and the compare menu
   MediaWorkspace.swift            Right-hand Storyboard panel, filmstrip, scene menu and setup sheet
   MediaConfiguration.swift        Storyboard preferences and rational lyric editing
   MediaToolsSheet.swift           Local provider hints and one-output proposals

@@ -401,6 +401,7 @@ private struct MediaFilmstrip: View {
         let shot = span.shot
         let width = min(1400, max(52, shot.duration.seconds * scale))
         let take = shot.picture
+        let beside = studio.comparison?.b.sceneID == shot.id
         let progress = active && studio.cutPosition != nil ? (studio.scenePosition?.seconds ?? 0) / shot.duration.seconds : -1
         return VStack(spacing: 3) {
             ZStack(alignment: .bottomLeading) {
@@ -436,7 +437,7 @@ private struct MediaFilmstrip: View {
                         .help(line.text)
                 }
             }
-            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(active ? Theme.phosphor : Theme.line, lineWidth: active ? 2 : 1))
+            .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(active ? Theme.phosphor : beside ? Theme.cyan : Theme.line, lineWidth: active || beside ? 2 : 1))
             if studio.project.soundtrack != nil && !small {
                 sound(in: span, width: width).frame(height: 19)
             }
@@ -481,6 +482,9 @@ private struct MediaFilmstrip: View {
     @ViewBuilder private func menu(for shot: MediaShot) -> some View {
         let index = studio.project.shots.firstIndex { $0.id == shot.id } ?? 0
         Button("Add Review…") { studio.reviewScene(shot) }
+        if studio.project.shots.count > 1 {
+            Menu("Compare with") { SceneComparisons(studio: studio, scene: shot) }
+        }
         Divider()
         Button("Edit Scene…") { studio.editingShot = shot }
         Button("Set Concept…") { studio.chooseReferences(for: shot, as: .concept) }

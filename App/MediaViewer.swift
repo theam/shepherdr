@@ -145,6 +145,7 @@ struct MediaViewer: View {
             .onChange(of: playback.a?.take.id) { focused = true; dragging = nil }
             .onChange(of: playback.isCut) { focused = true }
             if let index = playback.stepIndex { presentation(index) }
+            if !playback.isCut { MediaComparisonBar(studio: studio, playback: playback) }
             if playback.player != nil || playback.a?.frame != nil { controls }
         }
         .background(Theme.panel)
@@ -232,7 +233,7 @@ struct MediaViewer: View {
                 if playback.b != nil {
                     Text(secondary ? "B" : "A").font(Theme.mono(10, .bold)).foregroundStyle(secondary ? Theme.cyan : Theme.phosphor)
                 }
-                Text(source.take.name).lineLimit(1).truncationMode(.middle).font(Theme.mono(10))
+                Text((secondary ? studio.comparison?.b : studio.comparison?.a)?.label ?? source.take.name).lineLimit(1).truncationMode(.middle).font(Theme.mono(10))
                 if source.decoding { ProgressView().controlSize(.mini) }
             }
             .allowsHitTesting(false)
@@ -437,6 +438,7 @@ struct MediaViewer: View {
     }
 
     @ViewBuilder private var reviewActions: some View {
+        if !inspecting { MediaCompareMenu(studio: studio).disabled(!studio.canCompare) }
         if playback.isCut && !inspecting {
             Button("ORIGINAL") { studio.showSource() }
                 .buttonStyle(ConsoleButtonStyle()).fixedSize().disabled(!studio.canShowOriginal)

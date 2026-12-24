@@ -288,7 +288,10 @@ final class MediaStudio {
     private var redoStack = [Edit]()
     @ObservationIgnored private var diskStamp: MediaFiles.Stamp?
     @ObservationIgnored private var inboxStamp: Date?
-    private var origin: (position: MediaTime, cut: String, source: MediaTime, isolated: Bool)?
+    private var sides: MediaComparison?
+    /// Where to go back to. `source` is the sample of A at that same moment of the cut, and
+    /// only that one lends its cut time to a review. None when A shows another moment.
+    private var origin: (position: MediaTime, cut: String, source: MediaTime?, isolated: Bool)?
     @ObservationIgnored private var job: Task<Void, Never>?
 
     var shot: MediaShot? { project.shots.first { $0.id == shotID } }
@@ -447,14 +450,14 @@ final class MediaStudio {
             checkDisk()
             if playback.isCut { rebuildPreview() }
             else if let take = playback.a?.take {
-                let b = playback.b?.take, offset = playback.compareOffset
+                let b = playback.b?.take, offset = playback.compareOffset, linked = playback.linked
                 if playback.a?.isEvidence == true {
                     playback.open(take, in: repository.root)
                     playback.region = review?.region
                 } else {
                     playback.open(take, in: repository.root, at: review?.time ?? playback.current, note: review)
                 }
-                if let b { playback.compare(b, in: repository.root, offset: offset) }
+                if let b { playback.compare(b, in: repository.root, offset: offset, linked: linked) }
             }
             message = "Asset list refreshed"
         }
@@ -994,7 +997,7 @@ final class MediaStudio {
         guard let root, hasCut else { return }
         var time = requested
         if time == nil, surface == .source, let origin, origin.cut == project.cut.id,
-           playback.current.cmTime == origin.source.cmTime {
+           playback.current.cmTime == origin.source?.cmTime {
             time = origin.position
         }
         if time == nil { time = cutPosition }
@@ -1131,6 +1134,11 @@ final class MediaStudio {
 
     var canReturnToEdit: Bool { surface == .source && origin != nil && origin?.cut == project.cut.id }
 
+    /// A comparison moves A freely. It still returns to where it started.
+    func backToCut() {
+        if comparison != nil, canReturnToEdit { returnToEdit() } else { showCut() }
+    }
+
     func returnToEdit() {
         guard let origin, canReturnToEdit else { return }
         if origin.isolated, let span = timeline.span(at: origin.position) {
@@ -1199,6 +1207,100 @@ final class MediaStudio {
         playback.open(MediaTake(path: path, sha256: note.frameSHA256), in: root)
         playback.region = note.region
         if let candidate { playback.compare(candidate, in: root, offset: offset) }
+    }
+
+    // MARK: Side by side
+
+    /// Also none once either side of the viewer shows something else.
+    var comparison: MediaComparison? { sides.flatMap { $0.shows(playback) ? $0 : nil } }
+    /// The scene the compare menu starts from.
+    var comparisonScene: MediaShot? { surface == .source ? shot : activeSpan?.shot }
+    var canCompare: Bool { root != nil && busy == nil && (onScreen != nil) }
+    /// A review keeps its own source as A.
+    var canSwapSides: Bool { review == nil && playback.a?.loading == false && playback.b?.loading == false && !playback.seeking }
+
+    private var onScreen: MediaComparison.Side? {
+        guard surface == .source, let take = playback.a?.take else {
+            if let previous, let scene = activeSpan?.shot { return .init(version: previous, in: scene) }
+            return activeSpan.flatMap { .init(scene: $0.shot) }
+        }
+        if let comparison { return comparison.a }
+        if let shot, shot.takes.contains(take) || shot.picture?.path == take.path { return .init(take: take, in: shot) ?? .init(file: take) }
+        return .init(file: take)
+    }
+
+    /// Two scenes, the earlier one on the left. Neighbours open where they meet.
+    func compare(_ one: MediaShot, with other: MediaShot) {
+        let shots = project.shots
+        guard let i = shots.firstIndex(where: { $0.id == one.id }), let j = shots.firstIndex(where: { $0.id == other.id }), i != j else { return }
+        guard let a = MediaComparison.Side(scene: shots[min(i, j)]), let b = MediaComparison.Side(scene: shots[max(i, j)]) else {
+            problem = "Both scenes need a clip or a picture to compare."
+            return
+        }
+        let meet = abs(i - j) == 1
+        open(MediaComparison(a: a, b: b), at: (meet ? a.last : a.first) ?? .zero, b.first ?? .zero, linked: !meet, sameMoment: false)
+    }
+
+    /// Put something beside what is on screen, at the matching moment.
+    func compare(with side: MediaComparison.Side?) {
+        guard busy == nil, let side else { return }
+        if playback.playing {
+            playback.seek(playback.current) { [weak self] in self?.compare(with: side) }
+            return
+        }
+        guard let a = onScreen else {
+            problem = "Nothing on screen to compare with. Open a file or a scene with a picture."
+            return
+        }
+        let shown: MediaTime
+        if surface == .source { shown = playback.current }
+        else if MediaKind.detect(a.take.path) == .image { shown = .zero }
+        else { shown = MediaTime((a.first ?? .zero).cmTime + (scenePosition ?? .zero).cmTime) }
+        // A loose file is usually another render of the same clip: same clock, same moment.
+        var match = shown.cmTime
+        if let from = a.first, let to = side.first { match = match - from.cmTime + to.cmTime }
+        else if let to = side.first { match = to.cmTime }
+        let next = MediaComparison(a: a, b: side)
+        if surface == .source, let root {
+            sides = next
+            playback.compare(side.take, in: root, at: MediaTime(max(.zero, match)))
+        } else { open(next, at: shown, MediaTime(max(.zero, match)), linked: true, sameMoment: true) }
+    }
+
+    func compare(file path: String) { compare(with: .init(file: MediaTake(path: path))) }
+
+    func arrange(_ layout: MediaComparison.Layout) {
+        guard let comparison, let start = comparison.a.first, let end = comparison.a.last, let other = comparison.b.first else { return }
+        playback.place(a: layout == .cut ? end : start, b: other, linked: layout == .starts)
+    }
+
+    func swapSides() {
+        guard canSwapSides, let root, let a = playback.a?.take, let b = playback.b?.take else { return }
+        let here = playback.current, there = playback.comparisonTime, linked = playback.linked
+        if let comparison {
+            sides = MediaComparison(a: comparison.b, b: comparison.a)
+            if let scene = comparison.b.sceneID { shotID = scene }
+        }
+        origin?.source = nil
+        playback.open(b, in: root, at: there)
+        playback.compare(a, in: root, at: here, linked: linked)
+    }
+
+    private func open(_ next: MediaComparison, at a: MediaTime, _ b: MediaTime, linked: Bool, sameMoment: Bool) {
+        guard busy == nil, let root else { return }
+        // Keep the way back to the moment of the cut this started from.
+        let back = surface == .source ? origin.map { ($0.position, $0.cut, $0.isolated) }
+            : cutPosition.map { ($0, project.cut.id, surface == .scene) }
+        clearReview()
+        surface = .source
+        inspector = .scene
+        shotID = next.a.sceneID ?? shotID
+        sides = next
+        playback.open(next.a.take, in: root, at: a) { [weak self] in
+            guard let self, let back else { return }
+            origin = (back.0, back.1, sameMoment ? playback.current : nil, back.2)
+        }
+        playback.compare(next.b.take, in: root, at: b, linked: linked)
     }
 
     func present(_ item: MediaPresentation) {
@@ -1664,7 +1766,7 @@ final class MediaStudio {
         let related = shot?.takes.contains { $0.path == source.take.path } == true ||
             shot?.assets?.contains { $0.path == source.take.path } == true ? shotID : nil
         let anchor = origin.flatMap { value in
-            value.cut == project.cut.id && value.source.cmTime == at.cmTime
+            value.cut == project.cut.id && value.source?.cmTime == at.cmTime
                 ? value : nil
         }
         if anchor != nil, playback.preview?.inputsChanged != false {

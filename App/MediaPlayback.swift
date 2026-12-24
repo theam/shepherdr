@@ -200,6 +200,10 @@ final class MediaPlayback {
     @ObservationIgnored private var pendingFrames = 0
     @ObservationIgnored private var settleTask: Task<Void, Never>?
     private(set) var compareOffset = CMTime.zero
+    /// Off, A moves alone and B stays on its frame. Playing always runs both.
+    var linked = true
+    /// Where B goes once A confirms its own sample, whatever the distance between them.
+    private var heldB: MediaTime?
     private(set) var steps: [MediaStep] = []
     private(set) var holding = false
     var stepIndex: Int? {
@@ -242,7 +246,7 @@ final class MediaPlayback {
         return a.kind != .audio || current.cmTime < a.duration.cmTime || end != nil
     }
 
-    var comparisonTime: MediaTime { MediaTime(current.cmTime + compareOffset) }
+    var comparisonTime: MediaTime { heldB ?? MediaTime(current.cmTime + compareOffset) }
     var unmatched: Bool {
         guard let b, b.kind != .image, b.duration.value > 0 else { return false }
         return comparisonTime.value < 0 || comparisonTime.cmTime >= b.duration.cmTime
@@ -323,16 +327,20 @@ final class MediaPlayback {
         }
     }
 
-    func compare(_ take: MediaTake?, in root: URL? = nil, offset: CMTime? = nil) {
+    func compare(_ take: MediaTake?, in root: URL? = nil, offset: CMTime? = nil, at position: MediaTime? = nil,
+                 linked: Bool = true) {
         compareTask?.cancel()
         syncTask?.cancel()
         b?.close()
         b = nil
         listenB = false
         compareOffset = .zero
+        heldB = nil
+        self.linked = linked
         guard let root, let take, let a else { return }
         compareOffset = offset ?? (take.inPoint.cmTime - a.take.inPoint.cmTime)
         pause()
+        heldB = position
         let other = MediaSource(take)
         b = other
         compareTask = Task {
@@ -351,12 +359,53 @@ final class MediaPlayback {
     private func syncComparison() {
         guard let b, !b.loading, b.url != nil else { return }
         syncTask?.cancel()
+        if let heldB {
+            compareOffset = heldB.cmTime - current.cmTime
+            self.heldB = nil
+            if b.frame != nil && !b.decoding { return }
+        }
         let point = comparisonTime
         guard !unmatched else { return }
         syncTask = Task {
             do { _ = try await b.inspect(point) }
             catch { if !Task.isCancelled { b.fail(error.localizedDescription) } }
         }
+    }
+
+    /// Slide B on its own. The new distance from A stays while both are linked.
+    func moveB(to position: MediaTime) {
+        guard !isCut, let b, !b.loading, b.error == nil, b.duration.value > 0 else { return }
+        pause()
+        let last = b.duration.cmTime - CMTime(value: 1, timescale: 600)
+        heldB = MediaTime(max(.zero, min(position.cmTime, last)))
+        b.invalidateFrame()
+        if !seeking { syncComparison() }
+    }
+
+    func stepB(_ frames: Int) {
+        guard !isCut, frames != 0, let b, !b.loading, b.error == nil else { return }
+        guard abs(frames) == 1, !playing, !seeking, !b.decoding, let shown = b.frame else {
+            let unit = b.kind == .audio ? CMTime(value: 1, timescale: 10) : MediaPreview.frameDuration
+            moveB(to: MediaTime(comparisonTime.cmTime + CMTimeMultiply(unit, multiplier: Int32(clamping: frames))))
+            return
+        }
+        syncTask?.cancel()
+        syncTask = Task {
+            do {
+                let actual = try await b.inspect(shown.time, step: frames)
+                try Task.checkCancellation()
+                compareOffset = actual.cmTime - current.cmTime
+            } catch { if !Task.isCancelled { b.fail(error.localizedDescription) } }
+        }
+    }
+
+    func place(a position: MediaTime, b other: MediaTime, linked: Bool) {
+        guard !isCut, a?.loading == false, let b else { return }
+        self.linked = linked
+        stop()
+        heldB = other
+        b.invalidateFrame()
+        seek(position)
     }
 
     /// Reuse an unchanged composition when moving between a source and its cut. While a new
@@ -416,6 +465,8 @@ final class MediaPlayback {
 
     func seek(_ position: MediaTime, step: Int = 0, onArrival: (() -> Void)? = nil) {
         guard isCut || a?.loading == false else { return }
+        let wasPlaying = playing
+        if !linked, b != nil, heldB == nil { heldB = comparisonTime }
         stop()
         holding = false
         reachedEnd = false
@@ -451,7 +502,7 @@ final class MediaPlayback {
             }
         } else if let a, !a.loading {
             syncTask?.cancel()
-            b?.invalidateFrame()
+            if heldB == nil || wasPlaying { b?.invalidateFrame() }
             seeking = true
             let time = current
             frameTask = Task {

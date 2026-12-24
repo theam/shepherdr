@@ -226,6 +226,106 @@ extension MediaStudioTests {
         #expect(viewer.unmatched && viewer.b?.frame == nil)
     }
 
+    @Test func bMovesOnItsOwnAndKeepsItsDistanceOnlyWhileLinked() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await movie("one.mp4", in: root)
+        let viewer = MediaPlayback()
+        defer { viewer.reset() }
+        func settled() async throws { try await wait { !viewer.seeking && viewer.b?.frame != nil && viewer.b?.decoding == false } }
+        func times() -> [CMTime?] { [viewer.a?.frame?.time.cmTime, viewer.b?.frame?.time.cmTime] }
+        func tenths(_ a: Int64, _ b: Int64) -> [CMTime?] { [CMTime(value: a, timescale: 10), CMTime(value: b, timescale: 10)] }
+        // B is placed on its own clock while A still opens.
+        viewer.open(MediaTake(path: "one.mp4"), in: root, at: MediaTime(seconds: 1.01))
+        viewer.compare(MediaTake(path: "one.mp4"), in: root, at: MediaTime(seconds: 0.51), linked: false)
+        try await settled()
+        #expect(times() == tenths(10, 5))
+        viewer.seek(MediaTime(seconds: 0.31))
+        #expect(viewer.b?.frame != nil)
+        try await settled()
+        #expect(times() == tenths(3, 5) && !viewer.unmatched)
+        viewer.moveB(to: MediaTime(seconds: 0.81))
+        try await settled()
+        #expect(times() == tenths(3, 8))
+        viewer.stepB(-1)
+        try await wait { viewer.b?.decoding == false && viewer.b?.frame?.time.cmTime != CMTime(value: 8, timescale: 10) }
+        #expect(times() == [CMTime(value: 3, timescale: 10), CMTime(value: 23, timescale: 30)])
+        viewer.moveB(to: MediaTime(seconds: 0.81))
+        try await settled()
+        viewer.linked = true
+        viewer.seek(MediaTime(seconds: 0.61))
+        try await settled()
+        #expect(times() == tenths(6, 11))
+        // The end of B is its last picture, never an empty side.
+        viewer.moveB(to: MediaTime(seconds: 9))
+        try await settled()
+        #expect(!viewer.unmatched)
+    }
+
+    @Test func twoScenesOpenWhereTheyMeetAndGoBackToTheCut() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["one", "two", "alt"] { try await movie("\(name).mp4", in: root) }
+        func take(_ name: String, from start: Double) -> MediaTake { MediaTake(path: "\(name).mp4", inPoint: MediaTime(seconds: start)) }
+        let first = take("one", from: 0.5), other = take("alt", from: 0.2), second = take("two", from: 0.3)
+        let shots = [MediaShot(id: "one", number: "s01", title: "One", duration: MediaTime(seconds: 1), takes: [first, other], selectedID: first.id),
+                     MediaShot(id: "two", number: "s02", title: "Two", duration: MediaTime(seconds: 1), takes: [second], selectedID: second.id),
+                     MediaShot(id: "card", number: "s03", title: "Card", duration: MediaTime(seconds: 1))]
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: shots), replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        func settled() async throws { try await wait { !viewer.seeking && viewer.a?.frame != nil && viewer.b?.frame != nil && viewer.b?.decoding == false } }
+        func times() -> [Double] { [viewer.a, viewer.b].map { (($0?.frame?.time.seconds ?? -1) * 30).rounded() } }
+        studio.showCut(at: MediaTime(seconds: 1.5))
+        try await wait { viewer.canInspectCut }
+        // Asked from the later scene. The cut still reads from left to right.
+        studio.compare(shots[1], with: shots[0])
+        try await settled()
+        #expect(studio.comparison?.a.label == "s01 · one.mp4" && studio.comparison?.b.label == "s02 · two.mp4")
+        #expect(times() == [44, 9] && !viewer.linked && studio.shotID == "one")
+        // A shows s01, so its review can't borrow the moment of s02 this started from.
+        studio.composeNote()
+        #expect(studio.noteDraft?.shotID == "one" && studio.noteDraft?.sceneNumber == "s01")
+        #expect(studio.noteDraft?.cutTime == nil && studio.noteDraft?.sceneTime == nil)
+        studio.noteDraft = nil
+        studio.arrange(.starts)
+        try await settled()
+        #expect(times() == [15, 9] && viewer.linked)
+        studio.swapSides()
+        try await settled()
+        #expect(times() == [9, 15] && studio.comparison?.a.sceneID == "two" && studio.shotID == "two")
+        #expect(studio.canReturnToEdit)
+        studio.backToCut()
+        try await wait { viewer.canInspectCut }
+        #expect(viewer.current.cmTime == CMTime(value: 3, timescale: 2) && studio.comparison == nil)
+        // A card has no picture. Nothing opens and it says why.
+        studio.compare(shots[1], with: shots[2])
+        #expect(viewer.isCut && studio.problem != nil)
+        studio.problem = nil
+        // Another take of the scene on screen, at the same moment of the scene.
+        studio.showCut(at: MediaTime(seconds: 0.4))
+        try await wait { viewer.canInspectCut }
+        studio.compare(with: .init(take: other, in: shots[0]))
+        try await settled()
+        #expect(times() == [27, 18] && viewer.linked && studio.comparison?.isScenePair == false)
+        // Here A is the same moment that was on screen in the cut.
+        studio.composeNote()
+        #expect(studio.noteDraft?.sceneNumber == "s01" && studio.noteDraft?.cutTime?.cmTime == CMTime(value: 2, timescale: 5))
+        studio.noteDraft = nil
+        // A loose file shares the clock of A.
+        studio.compare(file: "two.mp4")
+        try await settled()
+        #expect(times() == [27, 27] && studio.comparison?.b.sceneID == nil && studio.canReturnToEdit)
+        // Swapped, A is that file at the same time of its own clock, not the scene.
+        studio.swapSides()
+        try await settled()
+        studio.composeNote()
+        #expect(studio.noteDraft?.source?.take.path == "two.mp4" && studio.noteDraft?.cutTime == nil && studio.canReturnToEdit)
+        studio.noteDraft = nil
+    }
+
     @Test func marksWaitForAPausedDecodedSampleAndSurviveReopen() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

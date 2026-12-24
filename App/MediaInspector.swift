@@ -174,7 +174,7 @@ struct MediaInspector: View {
                 if version.take?.sha256 == nil && version.take != nil { detail("Unpinned · shows the file currently at this path") }
             }
             if studio.surface == .source || studio.previous != nil {
-                Button("BACK TO CUT") { studio.showCut() }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
+                Button("BACK TO CUT") { studio.backToCut() }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
             }
         }
     }
@@ -242,7 +242,11 @@ struct MediaInspector: View {
     }
 
     @ViewBuilder private func roles(_ ref: MediaReference, in scene: MediaShot) -> some View {
-        let isImage = MediaKind.detect(ref.path) == .image
+        let kind = MediaKind.detect(ref.path), isImage = kind == .image
+        if isImage || kind == .video {
+            Button("Compare as B") { studio.compare(file: ref.path) }.disabled(!studio.canCompare)
+            Divider()
+        }
         if isImage {
             Button("Use as Concept") { studio.assign(.concept, to: ref, in: scene) }.disabled(ref.role == .concept)
             Button("Move to Frames") { studio.assign(.frame, to: ref, in: scene) }.disabled(ref.role == .frame)
@@ -307,7 +311,8 @@ struct MediaInspector: View {
         VStack(alignment: .leading, spacing: 7) {
             heading("COMPARING B")
             Text(b.take.path).textSelection(.enabled)
-            if studio.shot != nil {
+            // Another scene's clip is there to look at, not to replace this one.
+            if let scene = studio.shot, studio.comparison?.b.sceneID.map({ $0 == scene.id }) ?? true {
                 Button("USE B IN CUT") { studio.use(b, as: .select) }
                     .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan)).disabled(b.loading || b.error != nil)
             }
@@ -331,8 +336,8 @@ struct MediaInspector: View {
                             Spacer(minLength: 0)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                    if let a = playback.a, a.take.id != take.id {
-                        Button("B") { playback.compare(take, in: studio.root) }
+                    if studio.canCompare, take.id != (playback.isCut ? shot.selectedID : playback.a?.take.id) {
+                        Button("B") { studio.compare(with: .init(take: take, in: shot) ?? .init(file: take)) }
                             .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true)).help("Compare with \(take.name)")
                     }
                 }.help(take.path)
@@ -358,6 +363,11 @@ struct MediaInspector: View {
                         }
                     }.buttonStyle(.plain).help("Preview \(version.title) as of \(version.created)")
                     detail("\(version.created) · from \(version.take?.inPoint.clock ?? "—")")
+                    if let side = MediaComparison.Side(version: version, in: scene) {
+                        Button("COMPARE") { studio.compare(with: side) }
+                            .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true)).disabled(!studio.canCompare)
+                            .help("Put this edit beside what is on screen")
+                    }
                     if version.shotID == scene.id {
                         Button("RESTORE EDIT") { studio.restoreVersion(version, in: scene) }
                             .buttonStyle(ConsoleButtonStyle(tint: Theme.dim, compact: true))
