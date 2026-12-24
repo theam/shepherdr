@@ -1,19 +1,15 @@
 Native macOS console for herding your coding agents across your Herdr machines: one prioritized queue, the real terminal of every session, a browser per session, and a notification when it's your turn.
 
-### What's new in 0.12.1
+### What's new in 0.12.2
 
-From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from an earlier version? [0.12.0](https://github.com/theam/shepherdr/releases/tag/v0.12.0) gave Slopcore Mode one **Storyboard** panel, with the agent’s changes appearing live, **Versions** and reviews you accept or reject.
+From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from an earlier version? [0.12.1](https://github.com/theam/shepherdr/releases/tag/v0.12.1) added the storyboard’s **Queue** and **Ask Agent to Prepare**, and [0.12.0](https://github.com/theam/shepherdr/releases/tag/v0.12.0) gave Slopcore Mode one **Storyboard** panel.
 
-- **Everything pending in one queue.** The Storyboard’s side panel has two views. **Scene** follows the playhead, and **Queue** lists what is pending in the whole cut: **To validate**, **Blocked**, **To send** and **With the agent**. Closed reviews fold under **History**, each titled by what it was about.
-- **Validate one after another.** The arrows above a review move to the previous and next ones. **Accept** or **Reject…** opens the next review to validate.
-- **Ask Agent to Prepare.** Under **Generate**, the agent writes the prompt, gathers the reference pictures and proposes a model and price. It spends nothing: running it still needs **Approve One Run…**. Each scene keeps this in a new optional `preparation` field of `storyboard.json`.
-- **Update the agent tools.** **Settings → Agents** offers agent tools 14. Without them, the agent can’t answer **Ask Agent to Prepare**.
+- **Compare side by side.** The two-pane button beside **Original** puts a second picture or clip next to what you are watching: the previous or next scene, any other scene, another take, a previous edit or a file. **Compare with** in a scene’s menu, **Compare** in **Previous edits** and the **B** buttons in **Takes** and **Library** do the same.
+- **Check continuity.** Two consecutive scenes open where they meet, with the last frame of the first beside the first frame of the second. **Cut** returns to that point, and **Starts** puts both at their first frame.
+- **Move B with A, or on its own.** B has its own playhead and frame steps. With the link on, both sides keep their distance as you move. **Swap** exchanges them.
+- **Inspect media without an agent.** **File → Inspect Media…** opens a temporary viewer, with side-by-side comparisons, for any file or folder.
 
-See the [session guide](https://github.com/theam/shepherdr/blob/v0.12.1/docs/GUIDE.md#slopcore-mode) and the [Slopcore walkthrough](https://github.com/theam/shepherdr/blob/v0.12.1/docs/MEDIA.md) for the details.
-
-### Fixed
-
-- Opening a review at the start of a scene could take you to the scene before it. Choosing a scene now always shows its details.
+The comparison shows the files themselves, without the cut’s captions and effects, so a scene with only a card has no picture to compare. Agent tools stay at version 14. See [Compare side by side](https://github.com/theam/shepherdr/blob/v0.12.2/docs/MEDIA.md#compare-side-by-side) for the details.
 
 ### Download and install
 
