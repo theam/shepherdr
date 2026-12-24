@@ -141,8 +141,11 @@ public actor MediaRepository {
             combined.document = disk
             result = combined
         }
-        return Sync(project: result.project, revision: MediaFiles.hash(result.document),
-                    stamp: MediaFiles.Stamp(root.appendingPathComponent(Self.path)),
+        // Another writer can publish right after this read or write. Only a stamp of this
+        // very document counts as seen; without one, the next check brings the newer file in.
+        let stamp = MediaFiles.Stamp(root.appendingPathComponent(Self.path))
+        let current = (try? document()) == result.document
+        return Sync(project: result.project, revision: MediaFiles.hash(result.document), stamp: current ? stamp : nil,
                     document: result.document, outside: result.outside, setAside: result.setAside)
     }
 

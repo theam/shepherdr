@@ -992,6 +992,31 @@ extension MediaStudioTests {
         #expect(try await repo.read()?.project == shown)
     }
 
+    @Test func aNoteOnAStillStaysAtItsMomentWhenTheSceneIsSplit() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let still = MediaTake(path: "plate.png", sha256: String(repeating: "a", count: 64)), card = MediaShot(id: "card", title: "Card", duration: MediaTime(seconds: 8))
+        let shot = MediaShot(id: "still", title: "Still", duration: MediaTime(seconds: 8), takes: [still], selectedID: still.id)
+        func note(_ shot: MediaShot, _ source: MediaTake?) -> MediaReview {
+            let at = MediaTime(seconds: 6)
+            return MediaReview(text: "Here", shotID: shot.id, source: source, time: source == nil ? at : .zero, cutTime: at,
+                               cutID: String(repeating: "b", count: 64), sceneNumber: shot.id, sceneTime: at, view: .scene)
+        }
+        let notes = [note(shot, still), note(card, nil)]
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [shot, card], reviews: notes), replacing: nil)
+        let studio = MediaStudio()
+        studio.open(root)
+        await studio.waitForJob()
+        #expect(notes.map { studio.place(of: $0)?.position.seconds } == [6, 14])
+        for scene in studio.project.shots { studio.split(scene, into: 2) }
+        #expect(studio.project.shots.count == 4)
+        for (i, note) in notes.enumerated() {
+            let place = try #require(studio.place(of: note))
+            #expect(place.exact && place.local.seconds == 2 && place.position.seconds == [6, 14][i])
+            #expect(place.span?.id == studio.project.shots[i * 2 + 1].id)
+        }
+    }
+
     @Test func aSecondNoteOnTheSameSpotExtendsTheFirst() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

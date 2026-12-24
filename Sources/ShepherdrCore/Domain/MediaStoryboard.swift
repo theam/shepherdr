@@ -178,7 +178,7 @@ extension MediaShot {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let terms = Terms(scene: id, provider: generation.provider, model: generation.model, prompt: generation.prompt,
-                          estimate: generation.estimate, duration: duration, inputs: (assets ?? []).map(\.path))
+                          estimate: generation.estimate, duration: duration, inputs: (assets ?? []).map { "\($0.kind.rawValue) \($0.path)" })
         return (try? encoder.encode(terms)).map(MediaFiles.hash)
     }
 

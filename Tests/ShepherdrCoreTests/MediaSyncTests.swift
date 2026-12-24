@@ -157,6 +157,33 @@ struct MediaSyncTests {
         #expect(throws: MediaProblem.self) { try MediaBatch(reviews: [closed]).prompt(projectID: "demo") }
     }
 
+    /// The agent can publish at any moment. A stamp must never vouch for a file we didn't load.
+    @Test func aStampOnlyCoversTheDocumentThatWasRead() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let repo = MediaRepository(root: root), url = root.appendingPathComponent(MediaRepository.path), start = board()
+        _ = try await repo.save(start, replacing: nil)
+        let base = try #require(try await repo.read())
+        let versions = try (0..<2).map { n in
+            var next = start
+            next.shots[0].title = "Agent \(n)"
+            return try MediaRepository.encoded(next, preserving: nil)
+        }
+        let agent = Task.detached {
+            var n = 0
+            while !Task.isCancelled { try versions[n % 2].write(to: url, options: .atomic); n += 1 }
+        }
+        defer { agent.cancel() }
+        for _ in 0..<400 {
+            let result = try await repo.synchronize(start, base: base.document, writing: false)
+            let before = MediaFiles.Stamp(url), disk = try Data(contentsOf: url)
+            if let stamp = result.stamp, stamp == before, before == MediaFiles.Stamp(url) { #expect(disk == result.document) }
+        }
+        agent.cancel()
+        _ = await agent.result
+        #expect(try await repo.synchronize(start, base: base.document, writing: false).stamp == MediaFiles.Stamp(url))
+    }
+
     @Test func approvalTermsChangeWithAnythingThatChangesTheRun() {
         var shot = MediaShot(id: "s", title: "S")
         #expect(shot.generationFingerprint == nil)
@@ -170,7 +197,9 @@ struct MediaSyncTests {
         #expect(changed { $0.generation?.prompt = "Snow" })
         #expect(changed { $0.generation?.estimate = "9 credits" })
         #expect(changed { $0.duration = MediaTime(seconds: 9) })
-        #expect(changed { $0.assets = [MediaReference(path: "ref.png")] })
+        #expect(changed { $0.assets = [MediaReference(id: "a", path: "ref.png"), MediaReference(id: "b", path: "two.png")] })
+        #expect(changed { $0.assign(.concept, to: "a") })
+        #expect(changed { $0.assign(.concept, to: "b") })
     }
 
     @Test func oneConceptPerSceneFillsTheCutUntilThereIsATake() throws {

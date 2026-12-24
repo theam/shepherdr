@@ -1453,12 +1453,22 @@ final class MediaStudio {
         if let source = note.source {
             for span in spans {
                 guard let take = span.shot.picture, same(take, source) else { continue }
-                if MediaKind.detect(take.path) == .image { return place(span, note.sceneTime?.cmTime ?? .zero, exact: true) }
+                if MediaKind.detect(take.path) == .image { break }
                 let local = note.time.cmTime - take.inPoint.cmTime
                 if local >= .zero, local < span.shot.duration.cmTime { return place(span, local, exact: true) }
             }
         }
-        return place(first, note.sceneTime?.cmTime ?? .zero, exact: note.source == nil && first.shot.picture == nil)
+        // A still or a slate has no clock of its own: count along the parts of a split scene.
+        var target = first, local = note.sceneTime?.cmTime ?? .zero
+        for span in spans.dropFirst() where local >= target.shot.duration.cmTime {
+            local = local - target.shot.duration.cmTime
+            target = span
+        }
+        let picture = target.shot.picture
+        let unchanged = note.source.map { source in
+            same(picture, source) && MediaKind.detect(source.path) == .image
+        } ?? (picture == nil)
+        return place(target, local, exact: unchanged && local < target.shot.duration.cmTime)
     }
 
     struct Cue: Identifiable {
