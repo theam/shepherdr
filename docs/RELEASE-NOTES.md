@@ -1,19 +1,19 @@
 Native macOS console for herding your coding agents across your Herdr machines: one prioritized queue, the real terminal of every session, a browser per session, and a notification when it's your turn.
 
-### What's new in 0.12.0
+### What's new in 0.12.1
 
-From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from 0.10? [0.11.0](https://github.com/theam/shepherdr/releases/tag/v0.11.0) added the Browser, Resources and Files panels beside the terminal, Slopcore Mode and Shepherdr Remote for Android, and [0.11.1](https://github.com/theam/shepherdr/releases/tag/v0.11.1) and [0.11.2](https://github.com/theam/shepherdr/releases/tag/v0.11.2) fixed scrolling and keyboard shortcuts in Codex and Claude Code.
+From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from an earlier version? [0.12.0](https://github.com/theam/shepherdr/releases/tag/v0.12.0) gave Slopcore Mode one **Storyboard** panel, with the agent’s changes appearing live, **Versions** and reviews you accept or reject.
 
-Slopcore Mode now has one **Storyboard** panel, where you direct the cut with your agent and validate its work.
+- **Everything pending in one queue.** The Storyboard’s side panel has two views. **Scene** follows the playhead, and **Queue** lists what is pending in the whole cut: **To validate**, **Blocked**, **To send** and **With the agent**. Closed reviews fold under **History**, each titled by what it was about.
+- **Validate one after another.** The arrows above a review move to the previous and next ones. **Accept** or **Reject…** opens the next review to validate.
+- **Ask Agent to Prepare.** Under **Generate**, the agent writes the prompt, gathers the reference pictures and proposes a model and price. It spends nothing: running it still needs **Approve One Run…**. Each scene keeps this in a new optional `preparation` field of `storyboard.json`.
+- **Update the agent tools.** **Settings → Agents** offers agent tools 14. Without them, the agent can’t answer **Ask Agent to Prepare**.
 
-- **The whole cut on one screen.** **Storyboard** in the right sidebar, or **⌥⌘3**, replaces Scenes and Preview. The cut, its scenes and the selected scene’s details sit together beside the terminal. The mouse wheel moves frame by frame.
-- **Watch the agent’s changes land.** The agent edits the storyboard directly, and each change appears by itself. The clock in the top bar opens **Versions**, with every earlier state, yours or the agent’s, ready to restore.
-- **Reviews are tasks.** Press **R**, or right-click a scene, to add a review. Add to an earlier one on the same frame, edit or delete it, and find it marked on the timeline. **Send** gives the agent every new review in one prompt, and the agent marks each one done. **Accept** closes it. **Reject…** sends it back with your comment in the next batch.
-- **Pictures for each scene.** A **concept** picture fills the cut until there is a take. **Frames**, **References** and **Sources**, such as a Blender file, are kept apart.
-- **Generate with your approval.** Choose a provider and model, or Blender, and write the prompt. **Approve One Run…** lets the agent spend on that scene once. Changing the terms or the concept asks you again.
-- **Update the agent tools.** **Settings → Agents** offers agent tools 13, with the new `shepherdr-storyboard-review` skill the agent uses to work through your reviews.
+See the [session guide](https://github.com/theam/shepherdr/blob/v0.12.1/docs/GUIDE.md#slopcore-mode) and the [Slopcore walkthrough](https://github.com/theam/shepherdr/blob/v0.12.1/docs/MEDIA.md) for the details.
 
-See the [session guide](https://github.com/theam/shepherdr/blob/v0.12.0/docs/GUIDE.md#slopcore-mode) and the [Slopcore walkthrough](https://github.com/theam/shepherdr/blob/v0.12.0/docs/MEDIA.md) for the details.
+### Fixed
+
+- Opening a review at the start of a scene could take you to the scene before it. Choosing a scene now always shows its details.
 
 ### Download and install
 
