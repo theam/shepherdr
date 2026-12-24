@@ -88,7 +88,7 @@ struct MediaGenerationPanel: View {
                 } else if !preparing {
                     Button(generation.isLocal ? "MARK AS READY" : "APPROVE ONE RUN…") {
                         savePrompt()
-                        studio.takeQuote(for: shot.id)
+                        studio.settleTerms(for: shot.id)
                         if generation.isLocal { approve() } else { confirming = true }
                     }
                     .buttonStyle(ConsoleButtonStyle(tint: Theme.lilac, prominent: true)).disabled(studio.lacksLipSync(shot))
@@ -166,7 +166,7 @@ struct MediaGenerationPanel: View {
                     Menu(value ?? option.default ?? "Automatic") {
                         ForEach(option.values, id: \.self) { choice in
                             Button(choice == option.default ? "\(choice) · default" : choice) {
-                                studio.setOption(option.id, to: choice == option.default ? nil : choice, for: shot.id)
+                                studio.setOption(option.id, to: choice, for: shot.id)
                             }
                         }
                         if option.default == nil {

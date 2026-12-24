@@ -181,12 +181,17 @@ final class MediaStudio {
         apply(next, selecting: shotID)
     }
 
-    /// The agent may have priced these terms after they were chosen.
-    func takeQuote(for id: String) {
-        guard let shot = project.shots.first(where: { $0.id == id }), var generation = shot.generation, generation.estimate == nil,
-              let price = quote(shot) else { return }
-        generation.estimate = price
-        setGeneration(generation, for: id)
+    /// Write down what an approval will cover: the defaults on screen, which the agent may
+    /// report differently later, and a price it gave after they were chosen.
+    func settleTerms(for id: String) {
+        guard var shot = project.shots.first(where: { $0.id == id }), let generation = shot.generation else { return }
+        var options = generation.options ?? [:]
+        for option in generationModel(of: shot)?.options ?? [] where options[option.id] == nil { options[option.id] = option.default }
+        let filled = options != generation.options ?? [:]
+        if filled { shot.generation?.options = options }
+        let price = quote(shot)
+        if filled || generation.estimate == nil { shot.generation?.estimate = price ?? generation.estimate }
+        if shot.generation != generation { setGeneration(shot.generation, for: id) }
     }
 
     func setGeneration(_ generation: MediaGeneration?, for id: String) {

@@ -1256,6 +1256,43 @@ extension MediaStudioTests {
         #expect(studio.isApproved(scene()))
     }
 
+    @Test func anApprovalKeepsTheDefaultsItWasGivenFor() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func report(_ resolution: String, _ price: String) throws {
+            let model = MediaProviders.Model(id: "m", estimate: price, options: [
+                .init(id: "resolution", values: ["720p", "4K"], default: resolution), .init(id: "audio", values: ["on", "off"])])
+            try JSONEncoder().encode(MediaProviders(providers: [.init(name: "Acme", models: [model])]))
+                .write(to: root.appendingPathComponent(MediaProviders.path))
+        }
+        var shot = MediaShot(id: "one", number: "s01", title: "Dawn")
+        shot.generation = MediaGeneration(provider: "Acme", model: "m", prompt: "Dawn")
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [shot]), replacing: nil)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("storyboard"), withIntermediateDirectories: true)
+        try report("720p", "35")
+        let studio = MediaStudio(autosave: nil)
+        studio.open(root)
+        await studio.waitForJob()
+        studio.settleTerms(for: "one")
+        // An option without a default stays open: nobody chose it and nothing on screen says so.
+        #expect(studio.project.shots[0].generation?.options == ["resolution": "720p"])
+        #expect(studio.project.shots[0].generation?.estimate == "35")
+        studio.approve(studio.project.shots[0])
+        #expect(studio.isApproved(studio.project.shots[0]))
+        #expect(try MediaBatch(reviews: [], generations: studio.project.shots).prompt(projectID: "demo").contains(#""resolution":"720p""#))
+        // Another default later changes neither the choice nor its price.
+        studio.save()
+        await studio.waitForJob()
+        try report("4K", "90")
+        let later = MediaStudio(autosave: nil)
+        later.open(root)
+        await later.waitForJob()
+        later.settleTerms(for: "one")
+        #expect(later.generationModel(of: later.project.shots[0])?.options?.first?.default == "4K")
+        #expect(later.project.shots[0].generation?.options == ["resolution": "720p"])
+        #expect(later.project.shots[0].generation?.estimate == "35")
+    }
+
     @Test(arguments: [true, false]) func aLongPromptScrollsInItsOwnField(editable: Bool) throws {
         func field(_ text: String) -> (height: CGFloat, scroll: NSScrollView?) {
             let view = NSHostingView(rootView: MediaPromptEditor(text: .constant(text), editable: editable).frame(width: 260))

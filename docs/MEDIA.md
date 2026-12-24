@@ -123,7 +123,7 @@ Each scene can say how its clip is made. Open **Generate** in the scene’s deta
 3. **Approve one run.** **Approve One Run…** shows the price and asks you to confirm. For Blender, which costs nothing, it is **Mark as Ready**. The scene joins the next batch and nothing runs until you send it. **Withdraw** takes it back.
 4. **Send.** The batch lists each run with its price. The agent makes one attempt per approved scene, puts the result in the cut, or reports why it failed. A new attempt needs a new approval.
 
-The approval covers that provider, model, options, lip sync, prompt, price, duration and list of files, including which one is the concept. Any later change to them asks you again. Approvals are kept on this Mac and never in `storyboard.json`, so an agent can’t approve its own spending by editing the file. Sending uses up the approval, even if the delivery can’t be confirmed. The instructions tell the agent to stop if the price is higher than the estimate. Shepherdr can’t technically stop an agent from using its own credentials outside this flow.
+The approval covers that provider, model, options (with the defaults on screen), lip sync, prompt, price, duration and list of files, including which one is the concept. Any later change to them asks you again. Approvals are kept on this Mac and never in `storyboard.json`, so an agent can’t approve its own spending by editing the file. Sending uses up the approval, even if the delivery can’t be confirmed. The instructions tell the agent to stop if the price is higher than the estimate. Shepherdr can’t technically stop an agent from using its own credentials outside this flow.
 
 ## Generation tools
 
