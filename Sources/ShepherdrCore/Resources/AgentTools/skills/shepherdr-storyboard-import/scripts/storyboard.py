@@ -276,7 +276,7 @@ def brief(shot):
     return compact(dict(id=shot["id"], number=code(shot), title=shot.get("title"), notes=shot.get("notes"), group=shot.get("group"),
                         duration=seconds(shot["duration"]), card=shot.get("card"), effects=shot.get("effects"), takes=takes,
                         concept=assets["concept"][0] if assets["concept"] else None, frames=assets["frame"],
-                        references=assets["reference"], sources=assets["source"], generation=shot.get("generation")))
+                        references=assets["reference"], sources=assets["source"], lipSync=shot.get("lipSync"), generation=shot.get("generation")))
 
 
 def show_reviews(args):
@@ -404,7 +404,26 @@ def generated(args):
     print(update(edit) + (" has a new take in the cut." if path else " marked as failed. Don't retry without a new approval."))
 
 
+def plain(value):
+    """Option values are text in the storyboard: on, off, 24, 1080p."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if not isinstance(value, (str, int, float)):
+        raise ValueError("Option values are short texts, such as 1080p.")
+    text = str(value).strip()
+    if not text or not text.isprintable() or len(text.encode("utf-8")) > 256:
+        raise ValueError("Option values are short texts, such as 1080p.")
+    return text
+
+
 def set_method(args):
+    chosen = {}
+    for item in args.option:
+        key, mark, value = item.partition("=")
+        if not mark or not key.strip():
+            raise ValueError("Write each option as --option ID=VALUE. An empty value removes it.")
+        chosen[plain(key)] = plain(value) if value.strip() else None
+
     def edit(board):
         shot = find_scene(board, args.scene)
         run = shot.get("generation") or {}
@@ -415,7 +434,20 @@ def set_method(args):
             run = {key: run[key] for key in ("prompt",) if key in run}
         elif fields.get("model") not in (None, run.get("model")):
             run.pop("estimate", None)
+            run.pop("options", None)
+        before = (dict(run.get("options") or {}), bool(shot.get("lipSync")))
+        options = {key: value for key, value in dict(before[0], **chosen).items() if value is not None}
+        if args.lip_sync:
+            shot["lipSync"] = args.lip_sync == "on"
+        if before != (options, bool(shot.get("lipSync"))):
+            # That price was for other choices.
+            run.pop("estimate", None)
+        run.pop("options", None)
+        if options:
+            run["options"] = options
         run.update(fields)
+        if not run and args.lip_sync:
+            return code(shot)
         if not run.get("provider"):
             raise ValueError("Give --provider first, or --provider Blender for a local render.")
         shot["generation"] = run
@@ -447,6 +479,42 @@ def prepared(args):
     print(update(edit) + (" is ready for the director to check and approve." if args.failed is None else " reported as not ready."))
 
 
+def clean_model(model):
+    result = compact({key: str(model[key]) for key in ("id", "name", "estimate") if model.get(key) is not None})
+    if model.get("lipSync") is not None:
+        if not isinstance(model["lipSync"], bool):
+            raise ValueError("lipSync is true or false. Leave it out if the provider doesn't say.")
+        result["lipSync"] = model["lipSync"]
+    options = []
+    for option in model.get("options") or []:
+        entry = dict(id=plain(option["id"]), values=[plain(value) for value in option["values"]])
+        if option.get("name") is not None:
+            entry["name"] = plain(option["name"])
+        if option.get("default") is not None:
+            entry["default"] = plain(option["default"])
+        if entry["id"] == "lipSync":
+            raise ValueError("Report lip sync with the model's lipSync field, not as an option.")
+        if not entry["values"] or entry.get("default", entry["values"][0]) not in entry["values"]:
+            raise ValueError(f"Option {entry['id']} needs its values, with the default among them.")
+        options.append(entry)
+    if len({option["id"] for option in options}) != len(options):
+        raise ValueError("Option IDs must be distinct in each model.")
+    allowed = {option["id"]: option["values"] for option in options}
+    allowed["lipSync"] = ["on", "off"]
+    prices = []
+    for price in model.get("prices") or []:
+        terms = {key: plain(value) for key, value in price["options"].items()}
+        for key, value in terms.items():
+            if value not in allowed.get(key, []):
+                raise ValueError(f"A price names {key} {value}, which isn't among the model's options.")
+        prices.append(dict(options=terms, estimate=plain(price["estimate"])))
+    if options:
+        result["options"] = options
+    if prices:
+        result["prices"] = prices
+    return result
+
+
 def set_providers(args):
     if sys.stdin.isatty():
         raise ValueError('Pass the list on standard input: {"providers":[{"name":"…","models":[{"id":"…","name":"…","estimate":"…"}]}]}')
@@ -456,7 +524,7 @@ def set_providers(args):
         raise ValueError('Expected {"providers":[…]}.')
     clean = []
     for item in items:
-        models = [compact({key: str(m[key]) for key in ("id", "name", "estimate") if m.get(key) is not None}) for m in item.get("models") or []]
+        models = [clean_model(m) for m in item.get("models") or []]
         if not isinstance(item.get("name"), str) or not item["name"].strip() or any("id" not in m for m in models):
             raise ValueError("Every provider needs a name and every model an id.")
         clean.append(dict(name=item["name"].strip(), models=models))
@@ -508,6 +576,8 @@ def work():
     sub.add_argument("scene")
     for name in ("provider", "model", "prompt", "estimate"):
         sub.add_argument("--" + name)
+    sub.add_argument("--option", action="append", default=[], metavar="ID=VALUE", help="A choice of the model, such as resolution=1080p. Repeat it")
+    sub.add_argument("--lip-sync", choices=("on", "off"), help="Whether lips must follow a voice in this scene")
     sub = action("prepared", prepared, "Report that a scene is ready to approve. Generates nothing.")
     sub.add_argument("scene")
     sub.add_argument("--message", metavar="TEXT")

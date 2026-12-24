@@ -1,5 +1,16 @@
 # Verification
 
+## Lip sync and generation options (unreleased)
+
+Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media and an invented provider.
+
+- **Prices.** Tests check that a price shows only for the choices it covers. Any other combination has no price, never the previous one.
+- **Approvals.** Changing lip sync or an option withdrew the approval. A scene that needs lip sync couldn’t be approved on a model reported without it. The batch prompt carried both choices.
+- **Agent command.** `Tests/AgentTools/test.sh` checks `method --option` and `--lip-sync`, that a change clears the old price, and that `providers` rejects a price for an option the model lacks.
+- **Long prompts.** With the pointer on the prompt, wheel events scrolled its text and left the panel still, both while editing and while read-only. In the old field the same events moved the panel.
+- **Layouts.** Rendered the panel with options, with a model that has no lip sync, and the batch sheet.
+- **Not checked by hand:** clicks in the real app, a real agent reporting its models, and a paid run.
+
 ## Comparing side by side (unreleased)
 
 Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media.

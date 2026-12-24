@@ -1,6 +1,16 @@
 import SwiftUI
 import ShepherdrCore
 
+extension MediaShot {
+    /// The choices that change what a run gives and costs, in a line.
+    func generationDetails(_ model: MediaProviders.Model?) -> String {
+        let options = (generation?.options ?? [:]).sorted { $0.key < $1.key }.map { key, value in
+            "\(model?.options?.first { $0.id == key }?.name ?? key) \(value)"
+        }
+        return ((lipSync == true ? ["Lip sync"] : []) + options).joined(separator: " · ")
+    }
+}
+
 /// How to produce this scene's clip, and the director's approval to run it once. The list of
 /// tools comes from the agent, the only one that knows what its session can reach.
 struct MediaGenerationPanel: View {
@@ -26,9 +36,7 @@ struct MediaGenerationPanel: View {
                         if let models = provider.models, !models.isEmpty {
                             Menu(provider.name) {
                                 ForEach(models) { item in
-                                    Button((item.name ?? item.id) + (item.estimate.map { " · \($0)" } ?? "")) {
-                                        choose(provider.name, model: item.id, estimate: item.estimate)
-                                    }
+                                    Button(label(item)) { choose(provider.name, model: item) }
                                 }
                             }
                         } else { Button(provider.name) { choose(provider.name) } }
@@ -45,21 +53,24 @@ struct MediaGenerationPanel: View {
                     studio.requestProviders(through: model.cluster)
                 }.disabled(model.mediaRecipient(for: studio) == nil)
             }.disabled(running || preparing)
+            choices.disabled(running || preparing)
             if studio.providers == nil {
                 note("Ask the agent for its connected tools with the arrow. Blender works without it.")
             }
             if !running && !approved { preparation(preparing) }
             if let generation {
-                TextField("Prompt for this scene", text: $prompt, axis: .vertical).lineLimit(2...6).textFieldStyle(.plain)
-                    .padding(8).background(Theme.background, in: RoundedRectangle(cornerRadius: 4)).focused($writing)
+                MediaPromptEditor(text: $prompt, editable: !running && !preparing).focused($writing)
                     .onChange(of: writing) { if !writing { savePrompt() } }
                     .onDisappear { savePrompt() }
-                    .disabled(running || preparing)
                 if generation.isLocal {
                     note(shot.assets(.source).contains { $0.path.lowercased().hasSuffix(".blend") } ? "Renders the linked Blender scene." :
                         "Link a .blend file in Sources, or the agent creates one.")
                 } else {
-                    Text("One run · \(generation.estimate ?? "price unknown")").foregroundStyle(generation.estimate == nil ? Theme.amber : Theme.text)
+                    let price = generation.estimate ?? studio.quote(shot)
+                    Text("One run · \(price ?? "price unknown")").foregroundStyle(price == nil ? Theme.amber : Theme.text)
+                    if price == nil, !running, !preparing, !studio.lacksLipSync(shot) {
+                        note("No price for these choices yet. Ask the agent to prepare the scene, or use the arrow to update its prices.")
+                    }
                 }
                 if running {
                     Label("Sent to generate", systemImage: "hourglass").foregroundStyle(Theme.lilac)
@@ -77,13 +88,14 @@ struct MediaGenerationPanel: View {
                 } else if !preparing {
                     Button(generation.isLocal ? "MARK AS READY" : "APPROVE ONE RUN…") {
                         savePrompt()
+                        studio.takeQuote(for: shot.id)
                         if generation.isLocal { approve() } else { confirming = true }
                     }
-                    .buttonStyle(ConsoleButtonStyle(tint: Theme.lilac, prominent: true))
+                    .buttonStyle(ConsoleButtonStyle(tint: Theme.lilac, prominent: true)).disabled(studio.lacksLipSync(shot))
                     .confirmationDialog("Approve one paid run for \(shot.code)?", isPresented: $confirming) {
                         Button("Approve \(generation.estimate ?? "at an unknown price")") { approve() }
                     } message: {
-                        Text("\(terms). It runs when you send the next batch, once, with no retries. Changing the model, prompt, duration or files asks you again.")
+                        Text("\([terms, shot.generationDetails(studio.generationModel(of: shot))].filter { !$0.isEmpty }.joined(separator: " · ")). It runs when you send the next batch, once, with no retries. Changing the model, its options, lip sync, the prompt, duration or files asks you again.")
                     }
                 }
                 if let problem = generation.problem { Text(problem).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true) }
@@ -116,8 +128,71 @@ struct MediaGenerationPanel: View {
         }
     }
 
-    private func choose(_ provider: String, model: String? = nil, estimate: String? = nil) {
-        studio.setGeneration(MediaGeneration(provider: provider, model: model, prompt: prompt.isEmpty ? nil : prompt, estimate: estimate), for: shot.id)
+    private func label(_ item: MediaProviders.Model) -> String {
+        let price = item.estimate(item.keeping(generation?.options), lipSync: shot.lipSync == true)
+        let lips = item.lipSync == true ? "lip sync" : item.lipSync == false && shot.lipSync == true ? "no lip sync" : nil
+        return [item.name ?? item.id, price, lips].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    private func choose(_ provider: String, model: MediaProviders.Model? = nil) {
+        studio.chooseModel(provider, model: model, prompt: prompt.isEmpty ? nil : prompt, for: shot.id)
+    }
+
+    /// Lip sync belongs to the scene. The rest is what the chosen model offers, plus whatever
+    /// the agent proposed outside that list.
+    @ViewBuilder private var choices: some View {
+        let item = studio.generationModel(of: shot)
+        Toggle(isOn: Binding(get: { shot.lipSync == true }, set: { studio.setLipSync($0, for: shot.id) })) {
+            Label("Lip sync", systemImage: "mouth").foregroundStyle(shot.lipSync == true ? Theme.phosphor : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch).controlSize(.mini).tint(Theme.phosphor)
+        .help("Someone speaks on camera and their lips must follow the voice. It can change the price.")
+        if shot.lipSync == true {
+            if studio.lacksLipSync(shot) {
+                Text("\(item?.name ?? item?.id ?? "This model") has no lip sync. Choose another model or turn it off.")
+                    .foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
+            } else if let generation, !generation.isLocal, item?.lipSync == nil {
+                note("The agent hasn’t said whether this model does lip sync.")
+            }
+            if !(shot.assets ?? []).contains(where: { MediaKind.detect($0.path) == .audio }) {
+                note("Link the voice under References, so the model can follow it.")
+            }
+        }
+        if let generation {
+            let options = item?.options ?? []
+            ForEach(options) { option in
+                row(option.name ?? option.id) {
+                    let value = generation.options?[option.id]
+                    Menu(value ?? option.default ?? "Automatic") {
+                        ForEach(option.values, id: \.self) { choice in
+                            Button(choice == option.default ? "\(choice) · default" : choice) {
+                                studio.setOption(option.id, to: choice == option.default ? nil : choice, for: shot.id)
+                            }
+                        }
+                        if option.default == nil {
+                            Divider()
+                            Button("Automatic") { studio.setOption(option.id, to: nil, for: shot.id) }
+                        }
+                    }.menuStyle(.borderlessButton).fixedSize()
+                }
+            }
+            ForEach((generation.options ?? [:]).keys.filter { key in !options.contains { $0.id == key } }.sorted(), id: \.self) { key in
+                row(key) {
+                    MediaOptionField(value: generation.options?[key] ?? "") { studio.setOption(key, to: $0, for: shot.id) }
+                }
+            }
+            if item != nil, options.isEmpty, !generation.isLocal {
+                note("Use the arrow to ask the agent for this model’s resolution and other options.")
+            }
+        }
+    }
+
+    private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
+        HStack {
+            Text(title).foregroundStyle(Theme.dim).lineLimit(1)
+            Spacer(minLength: 6)
+            control()
+        }
     }
 
     private func savePrompt() {
@@ -133,5 +208,61 @@ struct MediaGenerationPanel: View {
 
     private func note(_ text: String) -> some View {
         Text(text).font(Theme.mono(10.5)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Grows with the prompt up to a point, then scrolls on its own inside the panel. A prompt
+/// that is already with the agent can still be read and copied.
+struct MediaPromptEditor: View {
+    @Binding var text: String
+    var editable = true
+    static let tallest: CGFloat = 220
+
+    var body: some View {
+        // The hidden copy gives the height. A text editor has none of its own.
+        Text(text.isEmpty ? " " : text + "\n").fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 5).frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+            .hidden().accessibilityHidden(true)
+            .frame(maxHeight: Self.tallest, alignment: .top).clipped()
+            .fixedSize(horizontal: false, vertical: true)
+            .overlay {
+                if editable {
+                    TextEditor(text: $text).scrollContentBackground(.hidden)
+                        .overlay(alignment: .topLeading) {
+                            if text.isEmpty {
+                                Text("Prompt for this scene").foregroundStyle(Theme.dim).padding(.leading, 5).allowsHitTesting(false)
+                            }
+                        }
+                        .accessibilityLabel("Prompt for this scene")
+                } else {
+                    ScrollView {
+                        Text(text).foregroundStyle(Theme.dim).textSelection(.enabled)
+                            .padding(.horizontal, 5).frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                }
+            }
+            .padding(.vertical, 8).padding(.horizontal, 3)
+            .background(Theme.background, in: RoundedRectangle(cornerRadius: 4))
+    }
+}
+
+/// An option the agent proposed without a list of values. Clearing it removes it.
+private struct MediaOptionField: View {
+    let value: String
+    let save: (String?) -> Void
+    @ViewState private var text = ""
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        TextField("Automatic", text: $text).textFieldStyle(.plain).multilineTextAlignment(.trailing).frame(maxWidth: 110)
+            .focused($editing).onSubmit { commit() }
+            .onAppear { text = value }
+            .onChange(of: value) { if !editing { text = value } }
+            .onChange(of: editing) { if !editing { commit() } }
+    }
+
+    private func commit() {
+        let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if next != value { save(next.isEmpty ? nil : next) }
     }
 }

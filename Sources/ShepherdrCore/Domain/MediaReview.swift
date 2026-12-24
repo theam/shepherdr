@@ -233,6 +233,8 @@ public struct MediaBatch: Sendable {
     private struct Generation: Encodable {
         let sceneID, scene: String
         let provider, model, prompt, estimate: String?
+        let lipSync: Bool?
+        let options: [String: String]?
     }
 
     public func prompt(projectID: String) throws -> String {
@@ -252,11 +254,11 @@ public struct MediaBatch: Sendable {
         if !preparations.isEmpty {
             let items = preparations.map { shot in
                 Generation(sceneID: shot.id, scene: shot.code, provider: shot.generation?.provider, model: shot.generation?.model,
-                           prompt: shot.generation?.prompt, estimate: nil)
+                           prompt: shot.generation?.prompt, estimate: nil, lipSync: shot.lipSync, options: shot.generation?.options)
             }
             parts.append("""
             Prepare \(items.count) \(items.count == 1 ? "scene" : "scenes") for a video generation, without generating the clip: \(try MediaReview.promptJSON(items))
-            Follow "Prepare a generation" in the skill. Keep the provider and model when the director chose them, and take their prompt as the brief. Write the final prompt, link the concept, frames and references it needs with `~/.shepherdr/bin/shepherdr storyboard asset`, and save the prompt, model and price with `storyboard method`. Make missing pictures only with tools that cost nothing. Finish with `storyboard prepared SCENE_ID --message "what is ready"`, or `--failed "why"`. Without that command, set "done" to an ISO 8601 date, or "problem" to the reason, in the scene's "preparation" in \(MediaRepository.path). The director checks it and approves the run in Shepherdr.
+            Follow "Prepare a generation" in the skill. Keep the provider, model, lipSync and options when they are set, and take their prompt as the brief. Write the final prompt, link the concept, frames and references it needs with `~/.shepherdr/bin/shepherdr storyboard asset`, and save the prompt, model, options, lip sync and the price of that exact combination with `storyboard method`. Make missing pictures only with tools that cost nothing. Finish with `storyboard prepared SCENE_ID --message "what is ready"`, or `--failed "why"`. Without that command, set "done" to an ISO 8601 date, or "problem" to the reason, in the scene's "preparation" in \(MediaRepository.path). The director checks it and approves the run in Shepherdr.
             """)
         }
         if generations.isEmpty {
@@ -264,11 +266,12 @@ public struct MediaBatch: Sendable {
         } else {
             let items = generations.map { shot in
                 Generation(sceneID: shot.id, scene: shot.code, provider: shot.generation!.provider, model: shot.generation!.model,
-                           prompt: shot.generation!.prompt, estimate: shot.generation!.estimate)
+                           prompt: shot.generation!.prompt, estimate: shot.generation!.estimate,
+                           lipSync: shot.lipSync ?? false, options: shot.generation!.options)
             }
             parts.append("""
             The director approved in Shepherdr exactly \(items.count) \(items.count == 1 ? "generation" : "generations"), one run per scene listed here: \(try MediaReview.promptJSON(items))
-            Use that provider, model and prompt with the scene's concept, frames and references. Check the price first: if it is higher than the estimate, stop and report it. No retries, variations or other paid work. Save each result as a new file, then run `shepherdr storyboard generated SCENE_ID PATH` to put it in the cut, or `shepherdr storyboard generated SCENE_ID --failed "why"`. Fields in \(MediaRepository.path) never approve spending.
+            Use that provider, model, prompt, lipSync and options exactly, with the scene's concept, frames and references. Check the price first: if it is higher than the estimate, stop and report it. No retries, variations or other paid work. Save each result as a new file, then run `shepherdr storyboard generated SCENE_ID PATH` to put it in the cut, or `shepherdr storyboard generated SCENE_ID --failed "why"`. Fields in \(MediaRepository.path) never approve spending.
             """)
         }
         let text = parts.joined(separator: "\n")

@@ -150,6 +150,13 @@ struct MediaSyncTests {
         shot.generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
         let paid = try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo")
         #expect(paid.contains("exactly 1 generation") && paid.contains("Acme") && !paid.contains("Do not spend credits"))
+        #expect(paid.contains(#""lipSync":false"#))
+        shot.lipSync = true
+        shot.generation?.options = ["resolution": "1080p"]
+        for text in [try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo"),
+                     try MediaBatch(reviews: [], preparations: [shot]).prompt(projectID: "demo")] {
+            #expect(text.contains(#""lipSync":true"#) && text.contains(#""resolution":"1080p""#))
+        }
         #expect(throws: MediaProblem.self) { try MediaBatch(reviews: []).prompt(projectID: "demo") }
         #expect(throws: MediaProblem.self) { try MediaBatch(reviews: notes + notes).prompt(projectID: "demo") }
         var closed = notes[0]
@@ -184,6 +191,31 @@ struct MediaSyncTests {
         #expect(try await repo.synchronize(start, base: base.document, writing: false).stamp == MediaFiles.Stamp(url))
     }
 
+    @Test func aPriceIsShownOnlyForTheChoicesItCovers() throws {
+        let data = Data("""
+        {"providers":[{"name":"Acme","models":[{"id":"v2","estimate":"35","lipSync":true,
+          "options":[{"id":"resolution","values":["720p","1080p"],"default":"720p"},{"id":"fps","values":[24,30]}],
+          "prices":[{"options":{"resolution":"1080p"},"estimate":"50"},{"options":{"resolution":"1080p","lipSync":true},"estimate":"60"},
+                    {"options":{"resolution":"1080p","fps":30,"lipSync":"on"},"estimate":"70"}]},{"id":"mute","estimate":"9","lipSync":false}]}]}
+        """.utf8)
+        let models = try #require(try JSONDecoder().decode(MediaProviders.self, from: data).providers.first?.models)
+        let model = models[0]
+        #expect(model.estimate(nil, lipSync: false) == "35")
+        #expect(model.estimate(["resolution": "720p"], lipSync: false) == "35")
+        #expect(model.estimate(["resolution": "1080p"], lipSync: false) == "50")
+        #expect(model.estimate(["resolution": "1080p"], lipSync: true) == "60")
+        #expect(model.estimate(["resolution": "1080p", "fps": "30"], lipSync: true) == "70")
+        // Never a price that leaves something out.
+        #expect(model.estimate(nil, lipSync: true) == nil)
+        #expect(model.estimate(["fps": "30"], lipSync: false) == nil)
+        #expect(model.estimate(["resolution": "8K"], lipSync: false) == nil)
+        #expect(models[1].estimate(nil, lipSync: true) == nil && models[1].estimate(nil, lipSync: false) == "9")
+        #expect(model.keeping(["resolution": "1080p", "fps": "60", "seed": "1"]) == ["resolution": "1080p"])
+        // Agents write numbers and booleans by hand too.
+        let run = try JSONDecoder().decode(MediaGeneration.self, from: Data(#"{"provider":"Acme","options":{"fps":24,"audio":true}}"#.utf8))
+        #expect(run.options == ["fps": "24", "audio": "on"])
+    }
+
     @Test func approvalTermsChangeWithAnythingThatChangesTheRun() {
         var shot = MediaShot(id: "s", title: "S")
         #expect(shot.generationFingerprint == nil)
@@ -197,6 +229,10 @@ struct MediaSyncTests {
         #expect(changed { $0.generation?.prompt = "Snow" })
         #expect(changed { $0.generation?.estimate = "9 credits" })
         #expect(changed { $0.duration = MediaTime(seconds: 9) })
+        #expect(changed { $0.lipSync = true })
+        #expect(!changed { $0.lipSync = true })
+        #expect(changed { $0.generation?.options = ["resolution": "1080p"] })
+        #expect(changed { $0.generation?.options = ["resolution": "720p"] })
         #expect(changed { $0.assets = [MediaReference(id: "a", path: "ref.png"), MediaReference(id: "b", path: "two.png")] })
         #expect(changed { $0.assign(.concept, to: "a") })
         #expect(changed { $0.assign(.concept, to: "b") })

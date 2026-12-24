@@ -884,6 +884,8 @@ struct MediaBatchSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(shot.code) · \(shot.title)").lineLimit(1)
                 Text([shot.generation?.provider, shot.generation?.model].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(Theme.cyan)
+                let details = shot.generationDetails(studio.generationModel(of: shot))
+                if !details.isEmpty { Text(details).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true) }
             }.font(Theme.mono(11))
             Spacer()
             Text(shot.generation?.isLocal == true ? "On this Mac" : shot.generation?.estimate ?? "Price unknown")

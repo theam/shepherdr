@@ -98,7 +98,7 @@ done_test() { passed=$((passed + 1)); }
 setup version
 run version
 expect_status 0
-expect_output "shepherdr 14 (protocol 1)"
+expect_output "shepherdr 15 (protocol 1)"
 run help
 expect_output "shepherdr spawn [options]"
 expect_output "shepherdr storyboard new [--title NAME]"
@@ -309,6 +309,41 @@ one, two = (s["preparation"] for s in json.load(open(sys.argv[1]))["scenes"])
 assert one["problem"] == "No picture of the character" and "done" not in one
 assert two["done"] and two["message"] == "Prompt and first frame"
 PY
+    # A price belongs to its exact choices.
+    run_outside storyboard method s02 --option resolution=1080p --lip-sync on --estimate '9 credits'
+    expect_status 0
+    run_outside storyboard method s01 --lip-sync off
+    expect_status 0
+    for bad in resolution =1080p "resolution=$(printf '%0300d' 1)"; do
+        run_outside storyboard method s02 --option "$bad"
+        [ "$status" -ne 0 ] || problem "accepted the option $bad"
+    done
+    python3 -I -S -B - "$board" <<'PY' || problem "unexpected generation options"
+import json, sys
+one, two = json.load(open(sys.argv[1]))["scenes"]
+assert two["lipSync"] is True and two["generation"]["options"] == {"resolution": "1080p"} and two["generation"]["estimate"] == "9 credits"
+assert one["lipSync"] is False and "generation" not in one
+PY
+    run_outside storyboard method s02 --option resolution=720p
+    expect_status 0
+    run_outside storyboard reviews r1 r2
+    case $output in *'9 credits'*) problem "kept the price of other options" ;; esac
+    run_outside storyboard method s02 --option resolution= --lip-sync off --estimate '3 credits'
+    expect_status 0
+    output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","lipSync":true,"options":[{"id":"fps","values":[24,30],"default":24}],"prices":[{"options":{"fps":30,"lipSync":true},"estimate":"5 credits"}]}]}]}' |
+        HOME="$home" "$shell" "$cli" storyboard providers 2>&1)
+    status=$?
+    expect_status 0
+    python3 -I -S -B - "$project" <<'PY' || problem "unexpected model options"
+import json, sys
+assert json.load(open(sys.argv[1] + "/storyboard/providers.json"))["providers"][0]["models"] == [
+    {"id": "v2", "lipSync": True, "options": [{"id": "fps", "values": ["24", "30"], "default": "24"}],
+     "prices": [{"options": {"fps": "30", "lipSync": "on"}, "estimate": "5 credits"}]}]
+PY
+    output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","prices":[{"options":{"fps":30},"estimate":"5"}]}]}]}' |
+        HOME="$home" "$shell" "$cli" storyboard providers 2>&1)
+    status=$?
+    [ "$status" -ne 0 ] || problem "accepted a price for an option the model lacks"
     # A batch that was sent can be reported once.
     python3 -I -S -B - "$board" <<'PY'
 import json, sys

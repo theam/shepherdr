@@ -86,6 +86,7 @@
         "assets": { "type": "array", "items": { "$ref": "#/$defs/asset" }, "contains": { "required": ["role"], "properties": { "role": { "const": "concept" } } }, "minContains": 0, "maxContains": 1 },
         "generation": { "$ref": "#/$defs/generation" },
         "preparation": { "$ref": "#/$defs/preparation" },
+        "lipSync": { "type": "boolean", "description": "Someone speaks on camera and their lips must follow the voice." },
         "ancestors": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
         "splitBase": { "$ref": "#/$defs/id" },
         "versions": {
@@ -110,7 +111,13 @@
         "provider": { "type": "string", "description": "A provider connected to the agent, or Blender for a local render." },
         "model": { "type": "string" },
         "prompt": { "type": "string" },
-        "estimate": { "type": "string", "description": "Price of one run with its unit, such as 35 credits." },
+        "estimate": { "type": "string", "description": "Price of one run with these options and lip sync, with its unit, such as 35 credits." },
+        "options": {
+          "type": "object",
+          "description": "Choices of the model that change the result or the cost, such as resolution, by the ID in storyboard/providers.json.",
+          "maxProperties": 32,
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 256 }
+        },
         "sent": { "type": "string", "description": "When the approved run went to the agent. ISO 8601." },
         "done": { "type": "string", "description": "When the agent put the result in the scene." },
         "problem": { "type": "string", "description": "Why the run failed." }

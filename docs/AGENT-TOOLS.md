@@ -221,10 +221,10 @@ When the director chooses **Send**, one Herdr prompt goes to the active local ag
 | `storyboard blocked ID --message TEXT` | Hands it back with the reason it couldn’t be done. |
 | `storyboard take SCENE PATH [--label TEXT]` | Adds a take and puts it in the cut. |
 | `storyboard asset SCENE PATH --role ROLE` | Links a `concept`, `frame`, `reference` or `source`. A new concept keeps the old one as a reference. |
-| `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt` and `--estimate`. |
+| `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt`, `--estimate`, `--option ID=VALUE` and `--lip-sync on` or `off`. Changing the model, an option or lip sync without a new estimate clears the old one. |
 | `storyboard prepared SCENE --message TEXT` | Reports that a scene the director asked to prepare is ready to approve. `--failed TEXT` says why it isn’t. |
 | `storyboard generated SCENE PATH` | Puts the result of an approved run in the cut. `--failed TEXT` reports why there is none. |
-| `storyboard providers` | Saves the generation tools of the session, read as JSON from standard input. |
+| `storyboard providers` | Saves the generation tools of the session, with each model’s lip sync, options and prices, read as JSON from standard input. |
 
 `SCENE` is a scene’s ID or number. Each command locks the project, reads the file again, changes only its own fields and replaces it whole, so it can run while the director edits. The agent can also edit `storyboard.json` directly. Shepherdr merges concurrent changes and keeps earlier versions for the director. Only the director closes a review, by accepting it. A rejected one returns in a later batch with a comment. A busy agent’s batch waits in memory for that session. The letters protocol, `open` attachment limits, courier trust settings and hold relationships stay the same.
 

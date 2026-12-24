@@ -142,6 +142,53 @@ final class MediaStudio {
         return approvals[shot.id] == terms && shot.generation?.isRunning == false
     }
 
+    /// What the agent reported about the scene's model. None if it didn't.
+    func generationModel(of shot: MediaShot) -> MediaProviders.Model? {
+        providers?.providers.first { $0.name == shot.generation?.provider }?.models?.first { $0.id == shot.generation?.model }
+    }
+
+    /// The scene asks for lip sync and its model can't do it.
+    func lacksLipSync(_ shot: MediaShot) -> Bool { shot.lipSync == true && generationModel(of: shot)?.lipSync == false }
+
+    func quote(_ shot: MediaShot) -> String? {
+        generationModel(of: shot)?.estimate(shot.generation?.options, lipSync: shot.lipSync == true)
+    }
+
+    func setLipSync(_ on: Bool, for id: String) { reprice(id) { $0.lipSync = on } }
+
+    func setOption(_ key: String, to value: String?, for id: String) {
+        reprice(id) { shot in
+            var options = shot.generation?.options ?? [:]
+            options[key] = value
+            shot.generation?.options = options.isEmpty ? nil : options
+        }
+    }
+
+    func chooseModel(_ provider: String, model: MediaProviders.Model?, prompt: String?, for id: String) {
+        reprice(id) { shot in
+            shot.generation = MediaGeneration(provider: provider, model: model?.id, prompt: prompt, options: model?.keeping(shot.generation?.options))
+        }
+    }
+
+    /// The old price was for other terms. Keep only one the agent gave for these.
+    private func reprice(_ id: String, _ edit: (inout MediaShot) -> Void) {
+        guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        var next = project
+        edit(&next.shots[index])
+        guard next != project else { return }
+        let price = quote(next.shots[index])
+        next.shots[index].generation?.estimate = price
+        apply(next, selecting: shotID)
+    }
+
+    /// The agent may have priced these terms after they were chosen.
+    func takeQuote(for id: String) {
+        guard let shot = project.shots.first(where: { $0.id == id }), var generation = shot.generation, generation.estimate == nil,
+              let price = quote(shot) else { return }
+        generation.estimate = price
+        setGeneration(generation, for: id)
+    }
+
     func setGeneration(_ generation: MediaGeneration?, for id: String) {
         guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
         var next = project
@@ -151,7 +198,7 @@ final class MediaStudio {
 
     /// The only place that authorizes a run. One approval pays for one attempt.
     func approve(_ shot: MediaShot) {
-        guard let current = project.shots.first(where: { $0.id == shot.id }), current.generation?.isRunning == false,
+        guard let current = project.shots.first(where: { $0.id == shot.id }), current.generation?.isRunning == false, !lacksLipSync(current),
               current.generationFingerprint == shot.generationFingerprint else { return }
         approvals[shot.id] = shot.generationFingerprint
     }
@@ -1928,7 +1975,7 @@ final class MediaStudio {
                     batch.generations.allSatisfy { scene in
                         project.shots.contains { $0.id == scene.id && isApproved($0) && $0.generationFingerprint == scene.generationFingerprint }
                     } &&
-                    batch.preparations.allSatisfy { scene in project.shots.contains { $0.id == scene.id && $0.generation == scene.generation } }
+                    batch.preparations.allSatisfy { scene in project.shots.contains { $0.id == scene.id && $0.generation == scene.generation && $0.lipSync == scene.lipSync } }
             }
             guard unchanged() else { throw MediaProblem("A review, scene or recipient changed. Check the batch.") }
             let accepted = try await target.offer(delivery.prompt, through: cluster, willPrompt: { attempted = true }, stillValid: unchanged)
@@ -1979,7 +2026,7 @@ final class MediaStudio {
         run("Asking for generation tools") { [self] in
             try await persist()
             try await target.send("""
-            List the video generation tools available in this session, without generating or spending anything. Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it): write \(MediaProviders.path) with the providers connected here over MCP and the models each one reports, with the price of one run when known. Then fill in the missing "generation.estimate" of each scene in \(MediaRepository.path) that has a provider and model.
+            List the video generation tools available in this session, without generating or spending anything. Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it): write \(MediaProviders.path) with the providers connected here over MCP and the models each one reports: whether it does lip sync, the options that change the result or the cost, such as resolution, and the price of one run for each combination when known. Then fill in the missing "generation.estimate" of each scene in \(MediaRepository.path) that has a provider and model, for its own options and lip sync.
             """, through: cluster)
             message = "Asked \(target.name) for its generation tools"
         }

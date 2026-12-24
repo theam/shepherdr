@@ -1,4 +1,6 @@
 @preconcurrency import AVFoundation
+import AppKit
+import SwiftUI
 import AudioToolbox
 import Foundation
 @testable import ShepherdrCore
@@ -1212,6 +1214,63 @@ extension MediaStudioTests {
         #expect(studio.title(of: try reply(note.id, nil, "renders/warm_v2.mp4")) == "s01 · warm_v2.mp4")
         #expect(studio.title(of: try reply(note.id, nil, nil)) == "s01 · Reply to “Warmer”")
         #expect(studio.title(of: try reply(nil, "one", nil)) == "s01 · Note from the agent")
+    }
+
+    @Test func changingWhatARunCostsChangesItsPriceAndAsksForApprovalAgain() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [MediaShot(id: "one", number: "s01", title: "Talk")]), replacing: nil)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("storyboard"), withIntermediateDirectories: true)
+        let talks = MediaProviders.Model(id: "talks", estimate: "35", lipSync: true,
+                                         options: [.init(id: "resolution", values: ["720p", "1080p"], default: "720p")],
+                                         prices: [.init(["resolution": "1080p", "lipSync": "on"], "60")])
+        let mute = MediaProviders.Model(id: "mute", estimate: "9", lipSync: false)
+        try JSONEncoder().encode(MediaProviders(providers: [.init(name: "Acme", models: [talks, mute])]))
+            .write(to: root.appendingPathComponent(MediaProviders.path))
+        let studio = MediaStudio(autosave: nil)
+        studio.open(root)
+        await studio.waitForJob()
+        func scene() -> MediaShot { studio.project.shots[0] }
+        // The scene can ask for lip sync before anyone chooses a model.
+        studio.setLipSync(true, for: "one")
+        #expect(scene().lipSync == true && scene().generation == nil)
+        studio.setLipSync(false, for: "one")
+        studio.chooseModel("Acme", model: talks, prompt: "Hello", for: "one")
+        #expect(scene().generation?.estimate == "35")
+        studio.approve(scene())
+        #expect(studio.isApproved(scene()))
+        studio.setLipSync(true, for: "one")
+        #expect(!studio.isApproved(scene()) && scene().generation?.estimate == nil)
+        studio.setOption("resolution", to: "1080p", for: "one")
+        #expect(scene().generation?.estimate == "60" && scene().generation?.prompt == "Hello")
+        studio.approve(scene())
+        #expect(studio.isApproved(scene()))
+        // A model without lip sync can't be approved for a scene that needs it.
+        studio.chooseModel("Acme", model: mute, prompt: "Hello", for: "one")
+        #expect(scene().generation?.options == nil && scene().generation?.estimate == nil && studio.lacksLipSync(scene()))
+        studio.approve(scene())
+        #expect(!studio.isApproved(scene()))
+        studio.setLipSync(false, for: "one")
+        #expect(scene().generation?.estimate == "9")
+        studio.approve(scene())
+        #expect(studio.isApproved(scene()))
+    }
+
+    @Test(arguments: [true, false]) func aLongPromptScrollsInItsOwnField(editable: Bool) throws {
+        func field(_ text: String) -> (height: CGFloat, scroll: NSScrollView?) {
+            let view = NSHostingView(rootView: MediaPromptEditor(text: .constant(text), editable: editable).frame(width: 260))
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
+            view.layoutSubtreeIfNeeded()
+            func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+            return (view.fittingSize.height, find(view))
+        }
+        let long = field(Array(repeating: "Slow push in over the ridge at dawn.", count: 60).joined(separator: "\n"))
+        #expect(long.height <= MediaPromptEditor.tallest + 20)
+        let scroll = try #require(long.scroll)
+        #expect(try #require(scroll.documentView).frame.height > scroll.frame.height)
+        #expect(field("Slow push in").height < 80)
     }
 
     @Test func theAgentPreparesASceneWithoutLeaveToSpend() async throws {

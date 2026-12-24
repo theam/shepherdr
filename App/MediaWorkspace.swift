@@ -417,6 +417,7 @@ private struct MediaFilmstrip: View {
                     Text(shot.code).lineLimit(1)
                     if studio.isApproved(shot) { Image(systemName: "wand.and.stars").foregroundStyle(Theme.lilac).help("Approved to generate") }
                     else if shot.generation?.isRunning == true { Image(systemName: "hourglass").foregroundStyle(Theme.lilac).help("Sent to generate") }
+                    if width > 78, shot.lipSync == true { Image(systemName: "mouth").help("Lip sync") }
                     if studio.project.settings.playback == .presentation, shot.advance != .auto { Image(systemName: "pause.fill") }
                     if width > 78, shot.clipAudio == .mute { Image(systemName: "speaker.slash") }
                     if width > 90, !(shot.effects ?? []).isEmpty { Image(systemName: "camera.filters") }
