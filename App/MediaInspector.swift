@@ -1,50 +1,90 @@
 import SwiftUI
 import ShepherdrCore
 
+extension MediaReview.Stage {
+    var label: String {
+        switch self {
+        case .pending: "To send"
+        case .sent: "With the agent"
+        case .blocked: "Blocked"
+        case .done: "To validate"
+        case .accepted: "Accepted"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .pending: Theme.amber
+        case .sent: Theme.lilac
+        case .blocked: Theme.red
+        case .done: Theme.phosphor
+        case .accepted: Theme.dim
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .pending: "circle"
+        case .sent: "hourglass"
+        case .blocked: "exclamationmark.octagon.fill"
+        case .done: "checkmark.circle"
+        case .accepted: "checkmark.circle.fill"
+        }
+    }
+    /// What needs the director comes first.
+    var order: Int {
+        switch self {
+        case .done: 0
+        case .blocked: 1
+        case .pending: 2
+        case .sent: 3
+        case .accepted: 4
+        }
+    }
+}
+
+/// A review on the timeline. Hollow when its picture was replaced and only the moment remains.
+struct MediaReviewMark: View {
+    let note: MediaReview
+    let exact: Bool
+    var body: some View {
+        Circle().fill(exact ? note.stage.tint : Theme.background)
+            .overlay(Circle().strokeBorder(exact ? Theme.background : note.stage.tint, lineWidth: 2))
+            .frame(width: 11, height: 11)
+    }
+}
+
+/// The scene under the playhead, everything that describes it and its reviews as tasks.
 struct MediaInspector: View {
+    let model: AppModel
     @Bindable var studio: MediaStudio
-    var preview = false
+    @ViewState private var rejecting = false
+    @ViewState private var comment = ""
+    @ViewState private var deleting = false
+    @ViewState private var showsAccepted = false
+    @ViewState private var showsTakes = true
+    @ViewState private var showsFiles = true
+    @ViewState private var showsHistory = false
+    @ViewState private var showsGeneration = true
     private var playback: MediaPlayback { studio.playback }
     private var currentShot: MediaShot? {
-        preview ? nil : studio.shot
+        guard let scene = studio.activeSpan?.shot ?? studio.shot else { return nil }
+        return studio.surface == .finalCut && studio.activeSpan == nil ? nil : scene
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                if preview {
-                    heading("PREVIEW REVIEWS")
-                    Spacer()
-                } else if currentShot != nil {
-                    Picker("Inspector", selection: $studio.inspector) {
-                        ForEach(MediaStudio.Inspector.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
-                    }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                } else {
-                    heading(studio.inspector == .notes ? "REVIEW" : "ORIGINAL")
-                    Spacer()
-                }
-                MediaIcon("xmark", "Hide inspector") {
-                    if preview { studio.showsPreviewReviews = false }
-                    else { studio.showsInspector = false }
-                }
+                Picker("Inspector", selection: $studio.inspector) {
+                    Text(currentShot?.code ?? "Here").tag(MediaStudio.Inspector.scene)
+                    Text("All · \(openCount)").tag(MediaStudio.Inspector.reviews)
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
+                    .onChange(of: studio.inspector) { studio.listReviews() }
+                MediaIcon("xmark", "Hide details") { studio.showsInspector = false }
             }.padding(.horizontal, 12).padding(.vertical, 7)
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    if !preview && studio.inspector == .edit {
-                        if let shot = currentShot { shotInfo(shot) }
-                        if let source = playback.a { sourceInfo(source) }
-                        if let shot = currentShot {
-                            takes(shot)
-                            references(shot)
-                            history(shot)
-                        }
-                        if currentShot == nil && playback.a == nil {
-                            if studio.hasMusicHere {
-                                heading("AUDIO ONLY")
-                                detail("The soundtrack continues over black. Review targets the original audio here.")
-                            } else { detail("Choose a scene or open a file from Library.") }
-                        }
-                    } else { reviewPanel }
+                    if studio.review != nil || studio.proposal != nil { detailPanel }
+                    else if studio.inspector == .reviews { allReviews }
+                    else { scenePanel }
                 }
                 .font(Theme.mono(11)).foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -53,27 +93,59 @@ struct MediaInspector: View {
         }
         .background(Theme.panel)
         .disabled(studio.busy != nil)
+        .onChange(of: studio.reviewID) { rejecting = false; comment = "" }
+    }
+
+    private var openCount: Int { studio.project.reviews.filter { $0.stage != .accepted }.count }
+
+    // MARK: Scene
+
+    @ViewBuilder private var scenePanel: some View {
+        if let shot = currentShot { shotInfo(shot) }
+        if studio.surface == .source, let source = playback.a { sourceInfo(source) }
+        if let shot = currentShot {
+            sceneReviews(shot)
+            section("GENERATE", isOn: $showsGeneration) { MediaGenerationPanel(model: model, studio: studio, shot: shot).id(shot.id) }
+            section("PICTURES AND FILES · \(shot.assets?.count ?? 0)", isOn: $showsFiles) { files(shot) }
+            section("TAKES · \(shot.takes.count)", isOn: $showsTakes) { takes(shot) }
+            section("PREVIOUS EDITS · \(shot.versions?.count ?? 0)", isOn: $showsHistory) { history(shot) }
+        } else if playback.a == nil {
+            if studio.hasMusicHere {
+                heading("AUDIO ONLY")
+                detail("The soundtrack continues over black. A review here is about the original audio.")
+            } else { detail("Choose a scene or open a file from Library.") }
+        }
+    }
+
+    private func section(_ title: String, isOn: Binding<Bool>, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Divider()
+            Button { isOn.wrappedValue.toggle() } label: {
+                HStack {
+                    heading(title)
+                    Spacer()
+                    Image(systemName: isOn.wrappedValue ? "chevron.down" : "chevron.right").font(.system(size: 9)).foregroundStyle(Theme.dim)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityValue(isOn.wrappedValue ? "Expanded" : "Collapsed")
+            if isOn.wrappedValue { content() }
+        }
     }
 
     private func shotInfo(_ shot: MediaShot) -> some View {
         let index = studio.project.shots.firstIndex(where: { $0.id == shot.id }) ?? 0
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 4) {
-                heading("SCENE").lineLimit(1).minimumScaleFactor(0.75)
+                Text(shot.code).foregroundStyle(Theme.cyan)
+                Text(shot.duration.length).foregroundStyle(Theme.phosphor)
                 Spacer()
-                MediaIcon("arrow.up", "Move earlier") { studio.move(shot.id, to: index - 1) }.disabled(index == 0)
-                MediaIcon("arrow.down", "Move later") { studio.move(shot.id, to: index + 1) }
+                MediaIcon("arrow.left", "Move earlier") { studio.move(shot.id, to: index - 1) }.disabled(index == 0)
+                MediaIcon("arrow.right", "Move later") { studio.move(shot.id, to: index + 1) }
                     .disabled(index + 1 == studio.project.shots.count)
                 MediaIcon("scissors", "Split scene…") { studio.dividing = shot }
                 MediaIcon("pencil", "Edit scene and duration") { studio.editingShot = shot }
-                MediaIcon("minus.circle", "Remove from cut, keeping source files") { studio.remove(shot.id) }
             }
             Text(shot.title).font(Theme.mono(12, .semibold)).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Text(shot.code).foregroundStyle(Theme.cyan)
-                Spacer()
-                Text(shot.duration.length).foregroundStyle(Theme.phosphor)
-            }
+            if !shot.notes.isEmpty { detail(shot.notes) }
             if let group = shot.group { detail(group) }
             if studio.project.settings.playback == .presentation {
                 detail(shot.advance == .auto ? "Continue to next scene" : "Wait for presenter")
@@ -81,26 +153,94 @@ struct MediaInspector: View {
             if let card = shot.visibleCard { detail(card.isEmpty ? "Black screen" : "On screen · \(card)") }
             if let fx = shot.effects, !fx.isEmpty { detail(fx.map(\.label).joined(separator: " · ")) }
             if let audio = shot.clipAudio, audio != .auto { detail(audio == .mix ? "Include clip sound" : "Clip sound muted") }
-            if !shot.notes.isEmpty { detail(shot.notes) }
             if let take = shot.selected {
                 detail("In cut · \(take.name) · from \(take.inPoint.clock)")
                 if let warning = take.warning { Text(warning).font(Theme.mono(10)).foregroundStyle(Theme.amber) }
-            } else if shot.card == nil { detail("No selection · slate in cut") }
+            } else if shot.picture != nil { detail("In cut · concept picture, until there is a take") }
+            else if shot.card == nil { detail("No take or concept · slate in cut") }
             if let version = studio.previous {
                 Text("PREVIOUS EDIT · \(version.number)").font(Theme.mono(10, .semibold)).foregroundStyle(Theme.amber)
                 detail("\(version.take?.name ?? "Placeholder") · \(version.duration.length)")
                 if version.take?.sha256 == nil && version.take != nil { detail("Unpinned · shows the file currently at this path") }
             }
-            if studio.surface != .scene || studio.previous != nil {
-                Button("PREVIEW SCENE") { studio.showScene(shot) }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
+            if studio.surface == .source || studio.previous != nil {
+                Button("BACK TO CUT") { studio.showCut() }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
             }
-            let feedback = studio.project.reviews.filter { shot.owns($0) && $0.resolved == nil }.count
-            if feedback > 0 {
-                Button("\(feedback) open \(feedback == 1 ? "review" : "reviews")") { studio.inspector = .notes }
-                    .buttonStyle(.plain).foregroundStyle(Theme.amber)
-            }
-            Divider()
         }
+    }
+
+    private func files(_ scene: MediaShot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let concept = scene.concept {
+                Button { studio.openReference(concept) } label: {
+                    MediaPoster(root: studio.root, path: concept.path, generation: studio.assetGeneration, size: 480)
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                        .overlay(alignment: .bottomLeading) {
+                            Text("CONCEPT").font(Theme.mono(9, .bold)).foregroundStyle(Theme.phosphor)
+                                .padding(4).background(.black.opacity(0.7))
+                        }.clipShape(RoundedRectangle(cornerRadius: 4)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(concept.path).contextMenu { roles(concept, in: scene) }
+            } else {
+                Button("+ CONCEPT") { studio.chooseReferences(for: scene, as: .concept) }
+                    .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true)).help("The scene’s master picture. It fills the cut until there is a take.")
+            }
+            group("Frames", .frame, in: scene, hint: "Stills of the shot, such as its first and last frame.")
+            group("References", .reference, in: scene, hint: "Pictures and clips that guide the generation.")
+            group("Sources", .source, in: scene, hint: "Blender scenes, scripts and other project files.")
+        }
+    }
+
+    private func group(_ title: String, _ role: MediaReference.Role, in scene: MediaShot, hint: String) -> some View {
+        let items = scene.assets(role)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("\(title) · \(items.count)").foregroundStyle(Theme.dim)
+                Spacer()
+                MediaIcon("plus", "Add to \(title.lowercased())", tint: Theme.cyan) { studio.chooseReferences(for: scene, as: role) }
+            }.help(hint)
+            if role == .frame, !items.isEmpty {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 68), spacing: 5)], spacing: 5) {
+                    ForEach(items) { ref in
+                        Button { studio.openReference(ref) } label: {
+                            MediaPoster(root: studio.root, path: ref.path, generation: studio.assetGeneration)
+                                .aspectRatio(16.0 / 9.0, contentMode: .fit).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(ref.path).contextMenu { roles(ref, in: scene) }
+                    }
+                }
+            } else {
+                ForEach(items) { ref in
+                    let writing = WritingFile.Format(ref.path) != nil
+                    HStack(spacing: 6) {
+                        Button { studio.openReference(ref) } label: {
+                            HStack(spacing: 6) {
+                                if MediaKind.detect(ref.path) == .image || MediaKind.detect(ref.path) == .video {
+                                    MediaPoster(root: studio.root, path: ref.path, generation: studio.assetGeneration).frame(width: 40, height: 24)
+                                } else {
+                                    Image(systemName: writing ? "doc.text" : (MediaKind.detect(ref.path)?.symbol ?? "doc")).frame(width: 18)
+                                }
+                                Text(ref.name).lineLimit(1).truncationMode(.middle)
+                            }.foregroundStyle(Theme.cyan)
+                        }
+                        .buttonStyle(.plain).help(writing ? "Open \(ref.path) in the editor" :
+                            (ref.playable == nil ? "Show \(ref.path) in Finder" : ref.path))
+                        Spacer(minLength: 0)
+                        MediaIcon("minus", "Unlink without deleting") { studio.unlink(ref, from: scene) }
+                    }.contextMenu { roles(ref, in: scene) }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func roles(_ ref: MediaReference, in scene: MediaShot) -> some View {
+        let isImage = MediaKind.detect(ref.path) == .image
+        if isImage {
+            Button("Use as Concept") { studio.assign(.concept, to: ref, in: scene) }.disabled(ref.role == .concept)
+            Button("Move to Frames") { studio.assign(.frame, to: ref, in: scene) }.disabled(ref.role == .frame)
+        }
+        Button("Move to References") { studio.assign(.reference, to: ref, in: scene) }.disabled(ref.kind == .reference)
+        Button("Move to Sources") { studio.assign(.source, to: ref, in: scene) }.disabled(ref.kind == .source)
+        Divider()
+        Button("Unlink", role: .destructive) { studio.unlink(ref, from: scene) }
     }
 
     private func sourceInfo(_ source: MediaSource) -> some View {
@@ -166,7 +306,6 @@ struct MediaInspector: View {
 
     private func takes(_ shot: MediaShot) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            heading("TAKES · \(shot.takes.count)")
             if shot.takes.isEmpty { detail("Open a file in Library, then add a take to this scene.") }
             ForEach(shot.takes) { take in
                 HStack(spacing: 6) {
@@ -191,37 +330,9 @@ struct MediaInspector: View {
         }
     }
 
-    private func references(_ scene: MediaShot) -> some View {
-        let refs = scene.assets ?? []
-        return VStack(alignment: .leading, spacing: 6) {
-            Divider()
-            HStack {
-                heading("LINKED ASSETS · \(refs.count)")
-                Spacer()
-                MediaIcon("paperclip", "Link project files", tint: Theme.cyan) { studio.chooseReferences(for: scene) }
-            }
-            if refs.isEmpty { detail("Link references, scripts or project files here.") }
-            ForEach(refs) { ref in
-                let writing = WritingFile.Format(ref.path) != nil
-                HStack(spacing: 5) {
-                    Button { studio.openReference(ref) } label: {
-                        Label(ref.name, systemImage: writing ? "doc.text" : (MediaKind.detect(ref.path)?.symbol ?? "doc"))
-                            .lineLimit(1).truncationMode(.middle).foregroundStyle(Theme.cyan)
-                    }
-                    .buttonStyle(.plain).help(writing ? "Open \(ref.path) in the editor" :
-                        (ref.playable == nil ? "Show \(ref.path) in Finder" : ref.path))
-                    Spacer(minLength: 0)
-                    MediaIcon("minus", "Unlink without deleting") { studio.unlink(ref, from: scene) }
-                }
-            }
-        }
-    }
-
     private func history(_ scene: MediaShot) -> some View {
         let versions = scene.versions ?? []
         return VStack(alignment: .leading, spacing: 9) {
-            Divider()
-            heading("PREVIOUS EDITS · \(versions.count)")
             if versions.isEmpty { detail("Changing the cut or splitting this scene keeps its previous edit here.") }
             ForEach(versions) { version in
                 VStack(alignment: .leading, spacing: 5) {
@@ -240,110 +351,185 @@ struct MediaInspector: View {
                     if version.shotID == scene.id {
                         Button("RESTORE EDIT") { studio.restoreVersion(version, in: scene) }
                             .buttonStyle(ConsoleButtonStyle(tint: Theme.dim, compact: true))
-                            .help("Restore the selection, in point and duration. Save to keep the change.")
+                            .help("Restore the selection, in point and duration")
                     } else { detail("Before split · original scene") }
                 }
             }
         }
     }
 
-    @ViewBuilder private var reviewPanel: some View {
+    // MARK: Reviews
+
+    private func sorted(_ notes: [MediaReview]) -> [MediaReview] {
+        notes.enumerated().sorted { ($0.element.stage.order, $0.offset) < ($1.element.stage.order, $1.offset) }.map(\.element)
+    }
+
+    private func sceneReviews(_ shot: MediaShot) -> some View {
+        let notes = sorted(studio.project.reviews.filter { shot.owns($0) && $0.stage != .accepted })
+        return VStack(alignment: .leading, spacing: 9) {
+            Divider()
+            HStack {
+                heading("REVIEWS · \(notes.count)")
+                Spacer()
+                MediaIcon("plus.bubble", "Review the whole scene", tint: Theme.cyan) { studio.reviewScene(shot) }
+            }
+            if notes.isEmpty { detail("Press R on a paused frame, or use + for the whole scene.") }
+            ForEach(notes) { row($0) }
+        }
+    }
+
+    @ViewBuilder private var allReviews: some View {
+        let notes = studio.project.reviews
+        let open = sorted(notes.filter { $0.stage != .accepted }), accepted = notes.filter { $0.stage == .accepted }
+        let loose = (studio.inbox?.proposals ?? [])
+        if open.isEmpty && loose.isEmpty { detail("Nothing open. Press R on a paused frame to ask for a change.") }
+        ForEach(loose) { item in
+            Button { studio.present(item) } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("PROPOSAL").font(Theme.mono(9.5, .bold)).foregroundStyle(Theme.amber)
+                    Text(item.message).lineLimit(3).multilineTextAlignment(.leading)
+                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        ForEach([MediaReview.Stage.done, .blocked, .pending, .sent], id: \.self) { stage in
+            let group = open.filter { $0.stage == stage }
+            if !group.isEmpty {
+                Text("\(stage.label.uppercased()) · \(group.count)").font(Theme.mono(9.5, .bold)).foregroundStyle(stage.tint)
+                ForEach(group) { row($0) }
+            }
+        }
+        if !accepted.isEmpty {
+            section("ACCEPTED · \(accepted.count)", isOn: $showsAccepted) { ForEach(accepted.reversed()) { row($0) } }
+        }
+    }
+
+    private func row(_ note: MediaReview) -> some View {
+        Button { studio.focusReview(note) } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: studio.isQueued(note) ? "tray.and.arrow.up" : note.stage.symbol).foregroundStyle(note.stage.tint).frame(width: 14)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(note.comments?.last?.text ?? note.text).lineLimit(3).multilineTextAlignment(.leading)
+                    HStack(spacing: 5) {
+                        Text(location(note)).foregroundStyle(Theme.cyan)
+                        Text(studio.isQueued(note) ? "Queued" : note.stage.label).foregroundStyle(note.stage.tint)
+                    }.font(Theme.mono(9.5)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if note.stage == .done || note.stage == .blocked { Button("Accept") { studio.accept(note) } }
+            if note.stage == .pending { Button("Edit…") { studio.editReview(note) }.disabled(studio.isQueued(note)) }
+            Button("Delete", role: .destructive) { studio.focusReview(note); deleting = true }.disabled(studio.isQueued(note))
+        }
+    }
+
+    private func location(_ note: MediaReview) -> String {
+        let place = studio.place(of: note)
+        let code = place?.span?.shot.code ?? note.sceneNumber ?? "Source"
+        if note.wholeScene == true { return "\(code) · whole scene" }
+        return "\(code) · \((place?.local ?? note.sceneTime ?? note.time).clock)"
+    }
+
+    @ViewBuilder private var detailPanel: some View {
+        Button { studio.listReviews() } label: { Label("All reviews here", systemImage: "chevron.left") }
+            .buttonStyle(.plain).foregroundStyle(Theme.cyan)
         if let item = studio.proposal {
-            heading("INCOMING")
+            heading("PROPOSAL")
             Text(item.message).textSelection(.enabled)
-            if let noteID = item.reviewID, let note = studio.review, note.id == noteID, !note.replies.contains(item) {
+            if let note = studio.review, note.id == item.reviewID, !note.replies.contains(item) {
                 Button("SAVE REPLY") { studio.linkReply(item) }.buttonStyle(ConsoleButtonStyle())
-                    .disabled(studio.diskChanged)
                 detail("Adds the reply and any new take. Keeps the current cut.")
             }
             Divider()
         }
-        if let note = studio.review {
-            if studio.proposal == nil {
-                Button { studio.listReviews() } label: {
-                    Label(preview ? "All notes" : "All related reviews", systemImage: "chevron.left")
-                }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+        if let note = studio.review { reviewDetail(note) }
+        else if let b = playback.b { alternative(b) }
+    }
+
+    @ViewBuilder private func reviewDetail(_ note: MediaReview) -> some View {
+        let queued = studio.isQueued(note)
+        HStack {
+            Label(queued ? "Queued" : note.stage.label, systemImage: note.stage.symbol)
+                .font(Theme.mono(10.5, .bold)).foregroundStyle(note.stage.tint)
+            Spacer()
+            if note.stage == .pending {
+                MediaIcon("pencil", "Edit review") { studio.editReview(note) }.disabled(queued)
             }
-            heading(note.resolved == nil ? "OPEN REVIEW" : "RESOLVED")
-            Text(note.text).textSelection(.enabled)
-            detail("\(note.author) · \(note.created)")
-            detail("\(note.source?.path ?? "Placeholder")\n\(note.time.clock)\(note.end.map { " – \($0.clock)" } ?? "")")
-            if let region = note.region { detail("Box \(region.x), \(region.y) · \(region.width) × \(region.height) px") }
-            if let number = note.sceneNumber { detail("Scene \(number) · \(note.sceneTime?.clock ?? "source")") }
-            if let cut = note.cutTime { detail("From cut \(note.cutID?.prefix(7) ?? "") · \(cut.clock)") }
-            if let sha = note.source?.sha256 { detail("SHA-256 · \(sha.prefix(14))…") }
+            MediaIcon("trash", "Delete review") { deleting = true }.disabled(queued)
+        }
+        .confirmationDialog("Delete this review?", isPresented: $deleting) {
+            Button("Delete Review", role: .destructive) { studio.deleteReview(note) }
+        } message: { Text(note.stage == .sent ? "The agent may still be working on it." : "Its text and replies go with it.") }
+        Text(note.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        ForEach(Array(timeline(of: note).enumerated()), id: \.offset) { _, item in
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.agent ? "AGENT" : "YOU").font(Theme.mono(9, .bold)).foregroundStyle(item.agent ? Theme.phosphor : Theme.amber)
+                Text(item.text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                if let reply = item.reply, reply.candidate != nil {
+                    Button("COMPARE FILE") { studio.present(reply) }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
+                }
+            }.padding(.leading, 9).overlay(alignment: .leading) { Rectangle().fill(Theme.line).frame(width: 2) }
+        }
+        if note.stage == .done || note.stage == .blocked { verdict(note) }
+        if note.stage == .accepted {
+            Button("REOPEN") { studio.reopen(note) }.buttonStyle(ConsoleButtonStyle(tint: Theme.dim, compact: true))
+        }
+        if note.stage == .sent && !queued {
+            detail("The agent is working on it. The storyboard updates by itself.")
+            Button("Send again with the next batch") { studio.reopen(note) }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+        }
+        Divider()
+        detail(location(note) + (studio.place(of: note).map { $0.exact || note.wholeScene == true } == false ? " · the picture changed since" : ""))
+        if let source = note.source {
             HStack {
-                if studio.pendingReviews.contains(where: { $0.id == note.id }) {
-                    Text("QUEUED").foregroundStyle(Theme.amber)
-                } else if studio.stagedReviews.contains(note) {
-                    Button("UNSTAGE") { studio.unstage(note) }
-                        .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, compact: true))
-                        .help("Remove from the batch and keep the saved review")
-                } else if note.resolved == nil {
-                    Button("+ BATCH") { studio.stage(note) }.buttonStyle(ConsoleButtonStyle(compact: true))
-                        .disabled(studio.diskChanged)
-                }
-                Button(note.resolved == nil ? "RESOLVE" : "REOPEN") { studio.resolve(note) }
-                    .buttonStyle(ConsoleButtonStyle(tint: Theme.dim, compact: true))
-                    .disabled(studio.pendingReviews.contains(note))
-            }
-            if note.resolved == nil && !studio.pendingReviews.contains(note) && !studio.stagedReviews.contains(note) {
-                Button("Send this review separately…") { studio.sendExisting(note) }
-                    .buttonStyle(.plain).foregroundStyle(Theme.cyan)
-            }
-            Button("Copy agent context") {
-                if let text = try? note.packet(projectID: studio.project.id) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-            }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
-            if let overlay = note.overlay {
-                if let lyric = overlay.lyric { detail("On screen · " + lyric.text) }
-                if let card = overlay.card { detail(card.isEmpty ? "Black screen" : "Title card · " + card) }
-                if !overlay.effects.isEmpty { detail(overlay.effects.map(\.label).joined(separator: " · ")) }
-            }
-            if note.framePath != nil {
-                if playback.a?.isEvidence == true {
-                    Button("Return to source") {
-                        if let item = studio.proposal { studio.present(item) }
-                        else { studio.showReview(note) }
-                    }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
-                } else {
-                    Button("View saved frame") { studio.showEvidence(note) }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+                Button(studio.surface == .source ? "SHOW RESULT" : "SHOW ORIGINAL") {
+                    if studio.surface == .source { studio.focusReview(note) } else { studio.showReview(note) }
+                }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
+                    .help("Switch between the picture you reviewed and the current cut")
+                if note.framePath != nil, playback.a?.isEvidence != true {
+                    Button("SAVED FRAME") { studio.showEvidence(note) }.buttonStyle(ConsoleButtonStyle(tint: Theme.dim, compact: true))
                 }
             }
-            if let other = playback.b { alternative(other) }
-            if !note.replies.isEmpty {
-                Divider()
-                heading("REPLIES")
-                ForEach(note.replies) { item in
-                    Text(item.message).textSelection(.enabled)
-                    if item.candidate != nil {
-                        Button("COMPARE FIX") { studio.present(item) }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan))
-                    }
-                }
+            detail("\(source.path) · \(note.time.clock)\(note.end.map { " – \($0.clock)" } ?? "")")
+        }
+        if let region = note.region { detail("Box \(region.x), \(region.y) · \(region.width) × \(region.height) px") }
+        if let overlay = note.overlay {
+            if let lyric = overlay.lyric { detail("On screen · " + lyric.text) }
+            if let card = overlay.card { detail(card.isEmpty ? "Black screen" : "Title card · " + card) }
+        }
+        if let other = playback.b { alternative(other) }
+    }
+
+    @ViewBuilder private func verdict(_ note: MediaReview) -> some View {
+        if rejecting {
+            TextField("What is still missing?", text: $comment, axis: .vertical).lineLimit(2...6).textFieldStyle(.plain)
+                .padding(8).background(Theme.background, in: RoundedRectangle(cornerRadius: 4))
+            HStack {
+                Button("RETURN TO AGENT") { studio.reject(note, because: comment); rejecting = false; comment = "" }
+                    .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, prominent: true))
+                    .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Cancel") { rejecting = false }.buttonStyle(.plain).foregroundStyle(Theme.dim)
             }
-        } else if studio.proposal == nil {
-            detail(preview ? "Review the current moment in the assembled cut. Add notes here and send them together from Batch." :
-                    "Review this moment. On an original, drag a box or mark a range with I and O.")
-            Button("NEW REVIEW") { studio.reviewHere() }.buttonStyle(ConsoleButtonStyle())
-                .disabled(!playback.canReview && !studio.canReviewPreview && !playback.playing)
-            let notes = studio.project.reviews.filter {
-                preview ? $0.view == .finalCut :
-                    (currentShot?.owns($0) == true || ($0.source != nil && $0.source?.path == playback.a?.take.path))
-            }
-            ForEach(notes.reversed()) { note in
-                Button { studio.focusReview(note) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(note.sceneNumber ?? "Source") · \(((preview ? note.cutTime : note.sceneTime) ?? note.time).clock)").foregroundStyle(Theme.cyan)
-                        Text(note.text).lineLimit(3).multilineTextAlignment(.leading)
-                        if note.resolved != nil { detail("Resolved") }
-                        else if studio.stagedReviews.contains(note) { detail("In batch") }
-                        else if studio.pendingReviews.contains(note) { detail("Queued") }
-                    }
-                }.buttonStyle(.plain)
+            detail("Goes out with the next batch.")
+        } else {
+            HStack {
+                Button("ACCEPT") { studio.accept(note) }.buttonStyle(ConsoleButtonStyle(prominent: true))
+                Button("REJECT…") { rejecting = true }.buttonStyle(ConsoleButtonStyle(tint: Theme.amber))
             }
         }
+    }
+
+    private func timeline(of note: MediaReview) -> [(agent: Bool, text: String, reply: MediaPresentation?)] {
+        // Replies carry no date. Rounds alternate: a reply, then the comment that answered it.
+        var result: [(Bool, String, MediaPresentation?)] = []
+        let comments = note.comments ?? []
+        for index in 0..<max(comments.count, note.replies.count) {
+            if note.replies.indices.contains(index) { result.append((true, note.replies[index].message, note.replies[index])) }
+            if comments.indices.contains(index) { result.append((false, comments[index].text, nil)) }
+        }
+        return result
     }
 
     private func heading(_ text: String) -> some View {
@@ -465,57 +651,60 @@ struct MediaReviewSheet: View {
     @ViewState private var includeFrame = true
     @FocusState private var writing: Bool
 
-    private var text: String { draft.existing?.text ?? bodyText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var text: String { bodyText.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var takesFrame: Bool { (draft.overlay != nil || draft.source?.kind == .video) && draft.frame != nil }
-    private var invalid: Bool { studio.busy != nil || studio.diskChanged || text.isEmpty || text.utf8.count > 16_384 }
+    private var invalid: Bool { studio.busy != nil || studio.isBlocked || text.isEmpty || text.utf8.count > 16_384 }
 
     var body: some View {
+        let same = studio.reviews(matching: draft)
         VStack(alignment: .leading, spacing: 14) {
-            Text(draft.existing == nil ? "REVIEW · \(draft.view == .finalCut ? "FINAL CUT" : draft.view == .scene ? "SCENE" : "SOURCE")" : "SEND SAVED REVIEW").font(Theme.mono(13, .bold))
+            Text(draft.existing != nil ? "EDIT REVIEW" : draft.wholeScene ? "REVIEW THE WHOLE SCENE" : "REVIEW").font(Theme.mono(13, .bold))
                 .tracking(1.5).foregroundStyle(Theme.phosphor)
             summary
-            if let note = draft.existing {
-                ScrollView {
-                    Text((try? note.packet(projectID: studio.project.id)) ?? note.text)
-                        .textSelection(.enabled).font(Theme.mono(10))
-                }.frame(height: 155)
-            } else {
-                Text("What should change?").foregroundStyle(Theme.dim)
-                TextEditor(text: $bodyText).font(Theme.mono(12)).focused($writing).frame(height: 104)
-                    .padding(6).scrollContentBackground(.hidden)
-                    .background(Theme.background, in: RoundedRectangle(cornerRadius: 4))
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.line))
-                if takesFrame { Toggle(draft.overlay == nil ? "Include a clean display frame (PNG)" : "Include the rendered frame with on-screen elements (PNG)", isOn: $includeFrame) }
+            if !same.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(same.count == 1 ? "You already reviewed this" : "You already have \(same.count) reviews of this").foregroundStyle(Theme.amber)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(same) { note in
+                                HStack(alignment: .top) {
+                                    Image(systemName: note.stage.symbol).foregroundStyle(note.stage.tint)
+                                    Text(note.request).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    Button("ADD TO THIS") { studio.extend(note, with: text) }
+                                        .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true)).fixedSize()
+                                        .disabled(invalid || studio.isQueued(note))
+                                        .help(text.isEmpty ? "Write what to add first" : "Add your text to this review instead of creating another")
+                                }
+                            }
+                        }
+                    }.frame(maxHeight: 96).fixedSize(horizontal: false, vertical: true)
+                }.padding(10).background(Theme.amber.opacity(0.08), in: RoundedRectangle(cornerRadius: 5))
             }
-            let recipient = model.mediaRecipient(for: studio)
-            if let target = recipient {
-                Label("\(target.name) · \(target.kind) · \(target.pane)", systemImage: "terminal").foregroundStyle(Theme.cyan)
-            } else {
-                Text("This session is unavailable. Reconnect it before sending.").foregroundStyle(Theme.amber)
-            }
-            Text(draft.existing == nil ?
-                 "Saves the review and current edits to storyboard.json. Add as many notes as you like, then send them together from Batch." :
-                 "Only this review will be sent. If the agent is busy, delivery waits until it is ready.")
-                .font(Theme.mono(10.5)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
-            if studio.diskChanged { Text("The project changed on disk. Reload it first.").foregroundStyle(Theme.amber) }
-            if let problem = studio.problem { Text(problem).foregroundStyle(Theme.amber).lineLimit(3) }
+            Text("What should change?").foregroundStyle(Theme.dim)
+            TextEditor(text: $bodyText).font(Theme.mono(12)).focused($writing).frame(height: 104)
+                .padding(6).scrollContentBackground(.hidden)
+                .background(Theme.background, in: RoundedRectangle(cornerRadius: 4))
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.line))
+            if takesFrame { Toggle(draft.overlay == nil ? "Include a clean display frame (PNG)" : "Include the rendered frame with on-screen elements (PNG)", isOn: $includeFrame) }
+            if let problem = studio.diskProblem ?? studio.problem { Text(problem).foregroundStyle(Theme.amber).lineLimit(3) }
             HStack {
                 Button("Cancel") { studio.noteDraft = nil }.keyboardShortcut(.cancelAction)
                 if studio.busy != nil { ProgressView().controlSize(.small) }
                 Spacer()
-                Button(draft.existing == nil ? "Add to Batch" : "Send to \(recipient?.name ?? "agent")") {
-                    if draft.existing == nil {
-                        studio.addToBatch(draft, text: text, includeFrame: takesFrame && includeFrame)
-                    } else { submit(recipient) }
+                Button(draft.existing != nil ? "Save" : same.isEmpty ? "Add Review" : "Add as New") {
+                    studio.addReview(draft, text: text, includeFrame: takesFrame && includeFrame)
                 }
-                    .keyboardShortcut(.return, modifiers: [.command])
-                    .disabled(invalid || (draft.existing != nil && recipient == nil))
+                .keyboardShortcut(.return, modifiers: [.command]).disabled(invalid)
             }
         }
         .disabled(studio.busy != nil)
         .interactiveDismissDisabled()
         .font(Theme.mono(11)).padding(22).frame(width: 505).background(Theme.panel)
-        .onAppear { writing = true }
+        .onAppear {
+            bodyText = draft.existing.map { $0.comments?.last?.text ?? $0.text } ?? ""
+            writing = true
+        }
     }
 
     private var summary: some View {
@@ -543,6 +732,8 @@ struct MediaReviewSheet: View {
                     Text(verbatim: "\(time.clock) · \(time.value)/\(time.timescale)s").foregroundStyle(Theme.cyan)
                 } else if (draft.existing?.overlay ?? draft.overlay)?.card != nil {
                     Text("Title card").foregroundStyle(Theme.cyan)
+                } else if draft.wholeScene || draft.existing?.wholeScene == true {
+                    Text("The agent gets the scene with its pictures and takes").foregroundStyle(Theme.dim)
                 } else { Text("Placeholder · no source frame").foregroundStyle(Theme.amber) }
                 if let line = (draft.existing?.overlay ?? draft.overlay)?.lyric {
                     Text(line.text).lineLimit(2).foregroundStyle(Theme.lilac)
@@ -554,10 +745,6 @@ struct MediaReviewSheet: View {
                 if let rect { Text("Box \(rect.x), \(rect.y) · \(rect.width) × \(rect.height) px").foregroundStyle(Theme.amber) }
             }
         }
-    }
-
-    private func submit(_ target: MediaRecipient?) {
-        studio.submit(draft, text: text, includeFrame: takesFrame && includeFrame, to: target, through: model.cluster)
     }
 }
 
@@ -571,91 +758,78 @@ extension MediaEffect {
     }
 }
 
-/// A dispatch is an explicit action on a visible set. Removing a note changes
-/// this list only. A review and its evidence remain available in the storyboard.
+/// One explicit action sends everything on this list. Approved scenes show what they may spend.
 struct MediaBatchSheet: View {
     let model: AppModel
     let studio: MediaStudio
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var includeSaved = false
     @ViewState private var target: MediaRecipient?
 
-    private var available: [MediaReview] {
-        let used = Set((studio.stagedReviews + studio.pendingReviews).map(\.id))
-        return studio.project.reviews.reversed().filter { $0.resolved == nil && !used.contains($0.id) }
-    }
-
     var body: some View {
+        let reviews = studio.nextReviews, scenes = studio.nextScenes
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label("Review batch", systemImage: "tray.full").font(.title2.bold())
-                Spacer()
-                Text("\(studio.stagedReviews.count) selected").font(Theme.mono(11)).foregroundStyle(Theme.phosphor)
-            }
+            Label("Send to the agent", systemImage: "paperplane").font(.title2.bold())
             if let target, target == model.mediaRecipient(for: studio) {
                 Label("\(target.name) · \(target.kind) · \(target.pane)", systemImage: "terminal").foregroundStyle(Theme.cyan)
             } else {
-                Text("The session is unavailable or changed. Reopen Batch to check the agent.").foregroundStyle(Theme.amber)
+                Text("The session is unavailable or changed. Open this again to check the agent.").foregroundStyle(Theme.amber)
             }
-            Text("One prompt asks the agent to work through every note, report blockers and leave a reply for each review. A busy agent receives the batch when ready. You keep control of the cut and paid generations.")
-                .foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    if studio.stagedReviews.isEmpty {
-                        Text("Use Review on a scene or the preview, or choose saved reviews below.")
-                            .foregroundStyle(Theme.dim).padding(10)
+                    if !scenes.isEmpty {
+                        Text("GENERATE · \(scenes.count) \(scenes.count == 1 ? "RUN" : "RUNS")").font(Theme.mono(10, .bold)).foregroundStyle(Theme.lilac)
+                        ForEach(scenes) { scene($0) }
                     }
-                    ForEach(studio.stagedReviews) { note in item(note, selected: true) }
-                    if !available.isEmpty {
-                        Divider()
-                        DisclosureGroup("Other open reviews (\(available.count))", isExpanded: $includeSaved) {
-                            ForEach(available) { note in item(note, selected: false) }
-                        }
+                    if !reviews.isEmpty {
+                        Text("REVIEWS · \(reviews.count)").font(Theme.mono(10, .bold)).foregroundStyle(Theme.amber)
+                        ForEach(reviews) { item($0) }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(10)
             }
-            .frame(height: 246).background(Theme.background, in: RoundedRectangle(cornerRadius: 6))
-            if !studio.pendingReviews.isEmpty {
-                Text("\(studio.pendingReviews.count) reviews are already waiting for delivery.").foregroundStyle(Theme.amber)
-            }
-            if studio.diskChanged { Text("Reload the changed storyboard before sending.").foregroundStyle(Theme.amber) }
-            else if studio.isDirty { Text("Sending will save your current storyboard edits.").foregroundStyle(Theme.amber) }
+            .frame(height: 260).background(Theme.background, in: RoundedRectangle(cornerRadius: 6))
+            Text(scenes.contains { $0.generation?.isLocal == false } ?
+                 "Sending lets the agent spend on the runs above: one attempt each, with no retries. The agent’s own provider account pays. A busy agent gets the batch when it’s ready." :
+                 "The agent works through the list and updates the storyboard. Nothing here lets it spend credits. A busy agent gets the batch when it’s ready.")
+                .foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
             HStack {
-                Button("Keep Reviewing") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Not Yet") { dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Send Batch (\(studio.stagedReviews.count))") {
+                Button("Send \(studio.batchCount)") {
                     guard let target, target == model.mediaRecipient(for: studio) else { return }
                     studio.dispatchBatch(to: target, through: model.cluster)
                     dismiss()
                 }
                 .keyboardShortcut(.return, modifiers: .command)
-                .disabled(target == nil || target != model.mediaRecipient(for: studio) || studio.stagedReviews.isEmpty || studio.diskChanged)
+                .disabled(target == nil || target != model.mediaRecipient(for: studio) || studio.batchCount == 0 || studio.diskProblem != nil)
             }
         }
-        .onAppear { target = model.mediaRecipient(for: studio); includeSaved = studio.stagedReviews.isEmpty }
+        .onAppear { target = model.mediaRecipient(for: studio) }
         .font(.system(size: 12)).foregroundStyle(Theme.text)
         .padding(20).frame(width: 520).background(Theme.panel)
         .disabled(studio.busy != nil)
     }
 
-    private func item(_ note: MediaReview, selected: Bool) -> some View {
+    private func scene(_ shot: MediaShot) -> some View {
         HStack(alignment: .top, spacing: 10) {
-            VStack(alignment: .leading, spacing: 5) {
-                let origin = note.view == .finalCut ? "PREVIEW" : note.view == .scene ? "SCENE" : "SOURCE"
-                let time = note.view == .finalCut ? note.cutTime : note.sceneTime
-                Text("\(origin)  \(note.sceneNumber ?? "")  \((time ?? note.time).clock)").foregroundStyle(Theme.cyan).font(Theme.mono(11))
-                Text(note.text).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                if let path = note.source?.path {
-                    Text(path).font(Theme.mono(10)).foregroundStyle(Theme.dim).lineLimit(1).truncationMode(.middle)
-                }
-            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(shot.code) · \(shot.title)").lineLimit(1)
+                Text([shot.generation?.provider, shot.generation?.model].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(Theme.cyan)
+            }.font(Theme.mono(11))
             Spacer()
-            MediaIcon(selected ? "minus.circle" : "plus.circle",
-                      selected ? "Remove from batch and keep review" : "Add saved review to batch",
-                      tint: selected ? Theme.amber : Theme.phosphor) {
-                if selected { studio.unstage(note) } else { studio.stage(note) }
-            }
+            Text(shot.generation?.isLocal == true ? "On this Mac" : shot.generation?.estimate ?? "Price unknown")
+                .font(Theme.mono(11, .semibold)).foregroundStyle(shot.generation?.isLocal == true ? Theme.dim : Theme.amber)
+            MediaIcon("minus.circle", "Withdraw this approval", tint: Theme.amber) { studio.revoke(shot) }
         }
+        .padding(9).background(Theme.raised, in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    private func item(_ note: MediaReview) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text([studio.place(of: note)?.span?.shot.code ?? note.sceneNumber, note.wholeScene == true ? "whole scene" : (note.sceneTime ?? note.time).clock]
+                .compactMap { $0 }.joined(separator: " · ")).foregroundStyle(Theme.cyan).font(Theme.mono(11))
+            Text(note.request).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9).background(Theme.raised, in: RoundedRectangle(cornerRadius: 5))
     }
 }

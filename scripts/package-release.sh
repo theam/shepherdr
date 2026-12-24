@@ -158,7 +158,7 @@ cmp docs/visual-guide.html "$resources/visual-guide.html"
 core="$resources/Shepherdr_ShepherdrCore.bundle/Contents/Resources"
 for file in Presentation/player.html AgentTools/VERSION AgentTools/bin/shepherdr \
     AgentTools/skills/shepherdr/SKILL.md AgentTools/skills/shepherdr-storyboard-new/SKILL.md \
-    AgentTools/skills/shepherdr-storyboard-import/SKILL.md \
+    AgentTools/skills/shepherdr-storyboard-import/SKILL.md AgentTools/skills/shepherdr-storyboard-review/SKILL.md \
     AgentTools/skills/shepherdr-storyboard-import/scripts/storyboard.py; do
     cmp "Sources/ShepherdrCore/Resources/$file" "$core/$file"
 done

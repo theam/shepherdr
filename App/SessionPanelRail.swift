@@ -6,8 +6,7 @@ extension SessionPanel {
         switch self {
         case .browser: "globe"
         case .files: "folder"
-        case .scenes: "rectangle.stack"
-        case .preview: "play.rectangle"
+        case .storyboard: "rectangle.stack"
         }
     }
 }
@@ -27,7 +26,7 @@ struct SessionPanelRail: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(spacing: 4) {
                 ForEach(model.mediaSessions.panels(for: agent), id: \.self) { item in
-                    if item == .scenes {
+                    if item == .storyboard {
                         Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 6).padding(.vertical, 4)
                     }
                     button(item)
@@ -95,7 +94,7 @@ struct SessionPanelRail: View {
     private func hasEdits(_ item: SessionPanel) -> Bool {
         switch item {
         case .files: workspace.files.tabs.contains { $0.document?.isDirty == true }
-        case .scenes: agent.map(model.mediaSessions.hasEdits) == true
+        case .storyboard: agent.map(model.mediaSessions.hasEdits) == true
         default: false
         }
     }
@@ -104,8 +103,7 @@ struct SessionPanelRail: View {
         switch item {
         case .browser: "Browser (⌘B) · Tabs and session resources" + (model.browserProfiles.hasChoice ? " · \(workspace.browser.profile.name)" : "")
         case .files: "Files (⌥⌘F) · Browse and edit the session folder"
-        case .scenes: "Scenes · Inspect scenes and compare takes"
-        case .preview: "Preview · Play the assembled video or presentation"
+        case .storyboard: "Storyboard · Play the cut, review scenes and send work to the agent"
         }
     }
 }

@@ -95,7 +95,7 @@ public final class MediaPreview {
 
         init(root: URL, shots: [MediaShot], soundtrack: MediaTake?) {
             self.root = root
-            let paths = Set((shots.map(\.selected) + [soundtrack]).compactMap { $0?.path })
+            let paths = Set((shots.map(\.picture) + [soundtrack]).compactMap { $0?.path })
             files = paths.map { ($0, MediaFiles.resolve($0, in: root).flatMap(MediaFiles.Stamp.init)) }
         }
 
@@ -156,7 +156,7 @@ public final class MediaPreview {
             guard shot.duration.isValid, slot.duration.isNumeric, slot.duration > .zero else {
                 throw MediaProblem("\(shot.code) needs a positive duration.")
             }
-            guard let take = shot.selected else {
+            guard let take = shot.picture else {
                 if let card = shot.card { hold(slot, "", card: card); continue }
                 hold(slot, "\(shot.code)  /  NO TAKE")
                 warnings.append("\(shot.code) has no selected take.")

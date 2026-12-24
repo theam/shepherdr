@@ -63,7 +63,7 @@ struct AgentToolsTests {
         #expect(kit.files["bin/shepherdr"]?.hasPrefix("#!/bin/sh") == true)
         let skill = try #require(kit.files["skills/shepherdr/SKILL.md"])
         #expect(skill.hasPrefix("---\nname: shepherdr\ndescription: "))
-        for name in ["shepherdr-storyboard-new", "shepherdr-storyboard-import"] {
+        for name in ["shepherdr-storyboard-new", "shepherdr-storyboard-import", "shepherdr-storyboard-review"] {
             #expect(kit.files["skills/\(name)/SKILL.md"]?.hasPrefix("---\nname: \(name)\ndescription: ") == true)
         }
         // The skill never names machines: they change, the skill only changes with the tools.
@@ -100,7 +100,7 @@ struct AgentToolsTests {
         #expect(try check().lacksSkill == false)
         #expect(try home.sh(["-s"], input: script, environment: env).status == 0)
         for folder in folders {
-            for name in ["shepherdr-storyboard-new", "shepherdr-storyboard-import"] {
+            for name in ["shepherdr-storyboard-new", "shepherdr-storyboard-import", "shepherdr-storyboard-review"] {
                 let file = folder.appendingPathComponent("\(name)/SKILL.md")
                 #expect(try String(contentsOf: file, encoding: .utf8) == kit.files["skills/\(name)/SKILL.md"])
             }
@@ -109,6 +109,16 @@ struct AgentToolsTests {
         #expect(try check().lacksSkill == true)
         #expect(try home.sh(["-s"], input: script, environment: env).status == 0)
         #expect(try check().lacksSkill == false)
+        // Kit 12 had no review skill. Its absence there is an ordinary update, not a repair.
+        let review = folders[0].appendingPathComponent("shepherdr-storyboard-review/SKILL.md")
+        let instructions = try Data(contentsOf: review)
+        try manager.removeItem(at: review)
+        #expect(try check().lacksSkill == true)
+        let version = home.url.appendingPathComponent(".shepherdr/VERSION")
+        try Data("12\n".utf8).write(to: version)
+        #expect(try check().lacksSkill == false)
+        try Data("13\n".utf8).write(to: version)
+        try instructions.write(to: review)
         #expect(try home.sh(["-c", AgentTools.uninstallScript], environment: env).status == 0)
         for folder in folders {
             #expect(try manager.contentsOfDirectory(atPath: folder.path) == ["personal"])
@@ -148,6 +158,38 @@ struct AgentToolsTests {
         #expect(imported.shots.first?.selectedID == nil)
         #expect(imported.shots.first?.assets?.first?.path == "S02a.py")
         #expect(imported.shots.last?.selected?.path == "S100.jpg")
+    }
+
+    /// The agent's command and the app write the same document, so each must accept the other's.
+    @Test func whatTheAgentHandsBackIsAValidStoryboardForTheDirector() async throws {
+        guard FileManager.default.isExecutableFile(atPath: "/usr/bin/python3") else { return }
+        let home = try ScratchHome()
+        defer { home.remove() }
+        #expect(try home.sh(["-s"], input: AgentTools.installScript(AgentTools.bundled(), list: nil, instance: "0123456789ab")).status == 0)
+        for name in ["old.png", "new.png", "rig.blend"] { try Data(name.utf8).write(to: home.url.appendingPathComponent(name)) }
+        let take = MediaTake(path: "old.png")
+        var shot = MediaShot(id: "one", title: "Opening", takes: [take], selectedID: take.id)
+        shot.generation = MediaGeneration(provider: "Acme", model: "v2")
+        shot.generation?.sent = "2026-01-01T00:00:00Z"
+        var project = MediaProject(shots: [shot])
+        var note = MediaReview(text: "Más cálido", shotID: shot.id, source: nil, time: .zero, cutTime: .zero, cutID: project.cut.id,
+                               sceneNumber: shot.code, sceneTime: .zero, view: .scene)
+        note.markSent()
+        project.reviews = [note]
+        let repository = MediaRepository(root: home.url)
+        _ = try await repository.save(project, replacing: nil)
+        let read = try home.shepherdr(["storyboard", "reviews", note.id])
+        #expect(read.status == 0 && String(decoding: read.data, as: UTF8.self).contains("Más cálido"), "\(read.err)")
+        for command in [["generated", "one", "new.png"], ["asset", "one", "rig.blend", "--role", "source"],
+                        ["asset", "one", "old.png", "--role", "concept"], ["done", note.id, "--message", "Hecho", "--file", "new.png"]] {
+            let result = try home.shepherdr(["storyboard"] + command)
+            #expect(result.status == 0, "\(result.err)")
+        }
+        let disk = try #require(try await repository.read()).project
+        #expect(disk.reviews.first?.stage == .done && disk.reviews.first?.replies.first?.candidate?.path == "new.png")
+        #expect(disk.shots.first?.selected?.path == "new.png" && disk.shots.first?.versions?.first?.take?.path == "old.png")
+        #expect(disk.shots.first?.concept?.path == "old.png" && disk.shots.first?.assets(.source).count == 1)
+        #expect(disk.shots.first?.generation?.done != nil && disk.shots.first?.generation?.isRunning == false)
     }
 
     @Test func storyboardSkillExamplesUseTheNativeContract() throws {
@@ -259,7 +301,7 @@ struct AgentToolsTests {
     /// fingerprint here: after bumping it, add the new one this test prints.
     @Test func changingTheToolsTakesANewVersion() throws {
         // 3, with `shepherdr run`, only reached test builds; 4 replaces it on their machines.
-        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925"]
+        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925", 13: "5b1c9be95e64d963"]
         let kit = try AgentTools.bundled()
         var hash = SHA256()
         for path in kit.files.keys.sorted() where path != "VERSION" {

@@ -362,7 +362,7 @@ extension MarkdownEditorTests {
             let session = SessionWorkspace(restoring: old) { snapshot = $0 }
             #expect(session.panel == .files && session.files.selected?.document?.url == script)
             #expect(session.browser.tabs.count == 1 && session.browser.selected?.url == web)
-            session.show(.scenes)
+            session.show(.storyboard)
             session.browser.selected?.load(code)
             #expect(session.panel == .files && session.files.selected?.document?.isCode == true)
             #expect(session.browser.selected?.url == web)
@@ -370,7 +370,7 @@ extension MarkdownEditorTests {
             let doc = try #require(tab.document)
             await doc.reload()
             doc.edit("print(2)", revision: doc.revision)
-            session.show(.preview)
+            session.show(.storyboard)
             session.browser.open(web)
             #expect(session.panel == .browser && session.browser.tabs.count == 1)
             session.toggle(.files)
@@ -440,7 +440,7 @@ extension MarkdownEditorTests {
             let end = (source as NSString).length
             field.insertText("print(planet)", replacementRange: NSRange(location: end, length: 0))
             #expect(document.canSave && field.string.hasSuffix("print(planet)"))
-            session.show(.preview)
+            session.show(.storyboard)
             session.show(.files)
             #expect(tab.sourceEditor(for: document) === canvas)
             field.undoManager?.undo()

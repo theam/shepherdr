@@ -29,6 +29,15 @@ On 2026-12-21, tested the session tools with the changes through `11cfd77` on `m
 - **Local packages.** Ran `bash scripts/package-release.sh v0.11.0` with signing settings unset in a clean source export. Checked the arm64 binary, version 0.11.0, local build 1, macOS 14.0 minimum, bundled resources and SHA-256 sums. Mounted the verified DMG read-only and compared the application with the extracted ZIP. They matched, both passed `codesign --verify --deep --strict`, and the DMG had the Applications link and current installation instructions. The extracted v12 kit created a two-step presentation in a scratch directory and refused a second write.
 - **Scope.** These packages have ad hoc signatures for local tests. Developer ID signing, notarization, stapling and Gatekeeper assessment run in the [release workflow](RELEASING.md).
 
+## Live storyboard and review validation (unreleased)
+
+Checked on 2026-12-23 with synthetic Orbit media, a stand-in Herdr client and an invented provider.
+
+- **Layouts.** Rendered the native views off screen: the [cut with its scenes and details](assets/media-board.png) at 1180 × 800, the [review list](assets/media-cut.png) at 980 × 700, and the panel at 560 points with the Library open. The narrow layout exposed a scene header wider than its column, now fixed. Also rendered a [review to validate](assets/media-review.png), the [comparison](assets/media.png), the [source](assets/media-original.png), the [batch](assets/media-batch.png), the sheet that shows an earlier review of the same scene, and [Versions](assets/media-versions.png).
+- **Controller tests.** Autosave, an edit from outside while the director edits, a damaged file and its recovery, restoring a version, accepting, rejecting with a comment, extending an earlier review, and approvals that lapse when the terms change. One prompt per batch with a simulated recipient that delivers, fails after accepting, is cancelled or changes. An unconfirmed delivery uses up its approvals.
+- **Command.** `Tests/AgentTools/test.sh` passed 29 checks each with sh, dash and bash. A Swift test runs the real helper against a board and reads the result back with the app’s model.
+- **Not covered.** A physical mouse wheel or trackpad, dragging scenes, the context menus and the approval dialog in the real app. A live agent working through a batch. A real provider or a paid run.
+
 ## Session sidebar (unreleased)
 
 Checked on 2026-12-21 in offscreen AppKit windows with isolated preferences, synthetic Orbit media and a test terminal.

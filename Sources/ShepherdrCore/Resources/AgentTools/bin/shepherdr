@@ -694,7 +694,7 @@ tools_version() {
 
 cmd_skill() {
     case ${1:-shepherdr} in
-    shepherdr | shepherdr-storyboard-new | shepherdr-storyboard-import)
+    shepherdr | shepherdr-storyboard-new | shepherdr-storyboard-import | shepherdr-storyboard-review)
         cat "$tools/skills/${1:-shepherdr}/SKILL.md" 2>/dev/null || fail "The skill is missing from $tools/skills." ;;
     *) usage_error "Unknown skill: $1" ;;
     esac
@@ -727,8 +727,16 @@ Usage:
   shepherdr storyboard new [--title NAME] [--scene TITLE]... [--presentation] [--write]
   shepherdr storyboard import [--title NAME] [--presentation] [--write]
                                        Draft storyboard.json here for Slopcore Mode (optional Python 3)
-  shepherdr skill [NAME]               Print shepherdr, shepherdr-storyboard-new or
-                                       shepherdr-storyboard-import instructions
+  shepherdr storyboard reviews [ID]... The director's reviews and their scenes, as JSON
+  shepherdr storyboard done|blocked ID... --message TEXT
+                                       Hand each review back for the director to validate
+  shepherdr storyboard take SCENE FILE | asset SCENE FILE --role ROLE
+                                       Add a take to the cut, or a concept, frame, reference or source
+  shepherdr storyboard method SCENE [--provider NAME] [--model ID] [--prompt TEXT] [--estimate COST]
+  shepherdr storyboard generated SCENE FILE | --failed WHY
+  shepherdr storyboard providers       Propose, report and list generations (never approves spending)
+  shepherdr skill [NAME]               Print shepherdr, shepherdr-storyboard-new,
+                                       shepherdr-storyboard-import or shepherdr-storyboard-review
   shepherdr version
 
 Nothing here connects to the user's Mac: letters wait in ~/.shepherdr/outbox until Shepherdr
@@ -752,7 +760,8 @@ notify) cmd_notify "$@" ;;
 status) cmd_status "$@" ;;
 skill) cmd_skill "$@" ;;
 storyboard)
-    command -v python3 >/dev/null 2>&1 || fail "Storyboard drafts need Python 3. See 'shepherdr skill shepherdr-storyboard-${1:-new}' for the JSON format."
+    case ${1:-new} in new | import) topic=${1:-new} ;; *) topic=review ;; esac
+    command -v python3 >/dev/null 2>&1 || fail "Storyboard commands need Python 3. See 'shepherdr skill shepherdr-storyboard-$topic' for the JSON format."
     exec python3 -I -S -B "$tools/skills/shepherdr-storyboard-import/scripts/storyboard.py" "$@" ;;
 version | --version) say "shepherdr $(tools_version) (protocol $PROTOCOL)" ;;
 help | --help | -h) cmd_help ;;

@@ -1,12 +1,15 @@
-"""Draft a Slopcore Mode storyboard from a brief or local filenames. Never run project code."""
+"""Draft a Slopcore Mode storyboard, and work through its reviews. Never run project code."""
 
 import argparse
+import datetime
+import fcntl
 import hashlib
 import json
 import os
 import re
 import stat
 import sys
+import time
 import unicodedata
 import uuid
 
@@ -14,6 +17,7 @@ import uuid
 VIDEO = set("mov mp4 m4v webm mkv avi mpg mpeg mxf 3gp".split())
 STILL = set("jpg jpeg png heic heif tiff tif webp gif bmp avif exr".split())
 SUPPORT = set("wav wave aiff aif mp3 m4a aac caf flac ogg opus blend py sh md txt srt json svg psd".split())
+AUDIO = set("wav wave aiff aif mp3 m4a aac caf flac ogg opus".split())
 SUPPORTED = VIDEO | STILL | SUPPORT
 SCENE = re.compile(r"(?<![a-z0-9])(?:s|scene|shot)[. _-]*(\d+)([a-z]{0,2})(?=v\d|[^a-z0-9]|$)", re.I | re.ASCII)
 REVISION = re.compile(r"(?:[. _-]+(?:v|rev|version|take)[. _-]*\d+)+$", re.I)
@@ -135,8 +139,362 @@ def publish(data):
         os.unlink(temp)
 
 
-def main():
+LIMIT = 16 * 1024 * 1024
+PROVIDERS = "storyboard/providers.json"
+ROLES = ("concept", "frame", "reference", "source")
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def load():
+    try:
+        source = os.open(BOARD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise ValueError(f"There is no {BOARD} here. Run this from the production folder.")
+    with os.fdopen(source, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"{BOARD} is not an ordinary file.")
+        data = stream.read(LIMIT + 1)
+    if len(data) > LIMIT:
+        raise ValueError(f"{BOARD} exceeds 16 MiB.")
+    board = json.loads(data)
+    if not isinstance(board, dict) or board.get("schema") != "shepherdr.storyboard/1":
+        raise ValueError(f"{BOARD} is not a shepherdr.storyboard/1 document.")
+    return board, data
+
+
+def replace(name, data, check=None):
+    temp = os.path.join(os.path.dirname(name), ".storyboard-" + uuid.uuid4().hex)
+    out = os.open(temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    try:
+        with os.fdopen(out, "wb") as stream:
+            stream.write(data)
+        if check:
+            check()
+        os.replace(temp, name)
+    except BaseException:
+        os.unlink(temp)
+        raise
+
+
+def update(edit):
+    """Change the board under the same folder lock as Shepherdr, so neither loses an edit."""
+    folder = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        limit = time.monotonic() + 5
+        while True:
+            try:
+                fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > limit:
+                    raise ValueError("Another writer is saving this storyboard. Try again.")
+                time.sleep(0.02)
+        board, before = load()
+        result = edit(board)
+        data = (json.dumps(board, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        if len(data) > LIMIT:
+            raise ValueError("The storyboard would exceed 16 MiB.")
+
+        def unchanged():
+            if load()[1] != before:
+                raise ValueError(f"{BOARD} changed while saving. Try again.")
+
+        replace(BOARD, data, unchanged)
+        return result
+    finally:
+        os.close(folder)
+
+
+def media_path(path, kinds=None):
+    """A project-relative path to an ordinary file that Shepherdr can open."""
+    root = os.path.realpath(".")
+    full = path if os.path.isabs(path) else os.path.join(root, path)
+    clean = os.path.relpath(os.path.join(os.path.realpath(os.path.dirname(full)), os.path.basename(full)), root)
+    if any(part.startswith(".") for part in clean.split("/")) or not clean.isprintable() or ":" in clean or "\\" in clean:
+        raise ValueError(f"Use an ordinary file inside this folder: {path}")
+    if not stat.S_ISREG(os.stat(clean, follow_symlinks=False).st_mode):
+        raise ValueError(f"Not an ordinary file: {path}")
+    if kinds and clean.rpartition(".")[2].lower() not in kinds:
+        raise ValueError(f"Shepherdr can't play this file type: {path}")
+    return clean
+
+
+def digest(path):
+    total = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            total.update(block)
+    return total.hexdigest()
+
+
+def code(shot):
+    return shot.get("number") or shot["id"]
+
+
+def find_scene(board, name):
+    scenes = board.get("scenes", [])
+    found = [s for s in scenes if s["id"] == name] or [s for s in scenes if code(s).lower() == name.lower()]
+    if len(found) != 1:
+        raise ValueError(f"No scene with the ID or number {name}.")
+    return found[0]
+
+
+def find_review(board, name):
+    for note in board.get("reviews", []):
+        if note["id"] == name:
+            return note
+    raise ValueError(f"No review with the ID {name}.")
+
+
+def stage(note):
+    for key, name in (("resolved", "accepted"), ("done", "done"), ("blocked", "blocked"), ("sent", "sent")):
+        if note.get(key) is not None:
+            return name
+    return "done" if note.get("replies") and not note.get("comments") else "pending"
+
+
+def seconds(value):
+    return None if value is None else round(value["value"] / value["timescale"], 6)
+
+
+def compact(items):
+    return {key: value for key, value in items.items() if value not in (None, [], "", {})}
+
+
+def brief(shot):
+    """What someone needs to know about a scene to change it."""
+    assets = {role: [] for role in ROLES}
+    for ref in shot.get("assets") or []:
+        ext = ref["path"].rpartition(".")[2].lower()
+        role = ref.get("role") if ref.get("role") in ROLES else "reference" if ext in VIDEO | STILL | AUDIO else "source"
+        assets[role].append(ref["path"])
+    takes = [compact(dict(id=t.get("id", t["path"]), path=t["path"], label=t.get("label"), startsAt=seconds(t.get("inPoint")),
+                          inCut=True if t.get("id", t["path"]) == shot.get("selectedID") else None)) for t in shot.get("takes") or []]
+    return compact(dict(id=shot["id"], number=code(shot), title=shot.get("title"), notes=shot.get("notes"), group=shot.get("group"),
+                        duration=seconds(shot["duration"]), card=shot.get("card"), effects=shot.get("effects"), takes=takes,
+                        concept=assets["concept"][0] if assets["concept"] else None, frames=assets["frame"],
+                        references=assets["reference"], sources=assets["source"], generation=shot.get("generation")))
+
+
+def show_reviews(args):
+    board, _ = load()
+    if args.ids:
+        notes = [find_review(board, name) for name in args.ids]
+    else:
+        wanted = ("pending", "sent", "blocked", "done") if args.all else ("sent",)
+        notes = [note for note in board.get("reviews", []) if stage(note) in wanted]
+    scenes, items = {}, []
+    for note in notes:
+        target = note.get("shotID")
+        now_in = [s for s in board.get("scenes", []) if target and (s["id"] == target or target in (s.get("ancestors") or []))]
+        for shot in now_in:
+            scenes.setdefault(shot["id"], brief(shot))
+        source = note.get("source") or {}
+        frame = note.get("frameSHA256")
+        items.append(compact(dict(
+            id=note["id"], stage=stage(note), request=note["text"],
+            comments=[c["text"] for c in note.get("comments") or []],
+            replies=[compact(dict(message=r["message"], path=r.get("path"))) for r in note.get("replies") or []],
+            scenes=[s["id"] for s in now_in], about="the whole scene" if note.get("wholeScene") else None,
+            sceneTime=seconds(note.get("sceneTime")), cutTime=seconds(note.get("cutTime")),
+            source=source.get("path"), sourceTime=seconds(note["time"]) if source else None,
+            sourceEnd=seconds(note.get("end")), region=note.get("region"), overlay=note.get("overlay"),
+            frame=f"storyboard/frames/{frame}.png" if frame else None)))
+    print(json.dumps(dict(project=board["id"], reviews=items, scenes=list(scenes.values())), indent=2, ensure_ascii=False))
+
+
+def answer(args):
+    text = (sys.stdin.read() if args.message == "-" else args.message).strip()
+    if not text or len(text.encode("utf-8")) > 16384:
+        raise ValueError("Write a message of at most 16 KiB.")
+    path = media_path(args.file, VIDEO | STILL | AUDIO) if getattr(args, "file", None) else None
+    sha = digest(path) if path else None
+
+    def edit(board):
+        for name in args.ids:
+            note = find_review(board, name)
+            if note.get("resolved") is not None:
+                raise ValueError(f"The director already accepted {name}.")
+            reply = compact(dict(projectID=board["id"], reviewID=name, message=text, path=path, sha256=sha))
+            replies = note.setdefault("replies", [])
+            if reply not in replies:
+                replies.append(reply)
+            note.setdefault("sent", now())
+            note.pop("done", None)
+            note.pop("blocked", None)
+            note[args.action] = now()
+
+    update(edit)
+    print(f"{len(args.ids)} {args.action}. The director validates the result in Shepherdr.")
+
+
+def keep_version(shot):
+    """The same record Shepherdr keeps before a cut edit."""
+    take = next((t for t in shot.get("takes") or [] if t.get("id", t["path"]) == shot.get("selectedID")), None)
+    old = dict(id=str(uuid.uuid4()).upper(), created=now(), shotID=shot["id"], number=code(shot), title=shot.get("title") or code(shot), duration=shot["duration"])
+    old.update({key: shot[key] for key in ("effects", "clipAudio", "advance", "card") if shot.get(key) is not None})
+    if take:
+        old["take"] = take
+    shot["versions"] = [old] + (shot.get("versions") or [])
+
+
+def put_take(shot, path, label, start, select=True):
+    takes = shot.setdefault("takes", [])
+    take = dict(id=str(uuid.uuid4()).upper(), path=path, label=label or "",
+                inPoint=dict(value=round(start * 1000), timescale=1000))
+    if select:
+        keep_version(shot)
+        shot["selectedID"] = take["id"]
+    takes.append(take)
+
+
+def add_take(args):
+    path = media_path(args.path, VIDEO | STILL | AUDIO)
+    if not 0 <= args.start <= 86400:
+        raise ValueError("--start is in seconds, from 0.")
+
+    def edit(board):
+        shot = find_scene(board, args.scene)
+        put_take(shot, path, args.label, args.start, not args.keep_current)
+        return code(shot)
+
+    print("Added to " + update(edit))
+
+
+def add_asset(args):
+    path = media_path(args.path, STILL if args.role in ("concept", "frame") else None)
+
+    def edit(board):
+        shot = find_scene(board, args.scene)
+        assets = shot.setdefault("assets", [])
+        item = next((a for a in assets if a["path"] == path), None)
+        if item is None:
+            item = dict(id=str(uuid.uuid4()).upper(), path=path, label=args.label or "")
+            assets.append(item)
+        if args.role == "concept":
+            for other in assets:
+                if other.get("role") == "concept":
+                    other["role"] = "reference"
+        item["role"] = args.role
+        return code(shot)
+
+    print(f"{args.role.capitalize()} of " + update(edit))
+
+
+def generated(args):
+    if (args.path is None) == (args.failed is None):
+        raise ValueError("Give the new file, or --failed with the reason.")
+    path = media_path(args.path, VIDEO | STILL | AUDIO) if args.path else None
+
+    def edit(board):
+        shot = find_scene(board, args.scene)
+        run = shot.get("generation")
+        if not run or run.get("sent") is None or run.get("done") is not None or run.get("problem") is not None:
+            raise ValueError(f"No approved run is waiting for {code(shot)}.")
+        if path:
+            put_take(shot, path, args.label or run.get("model") or run["provider"], 0)
+            run["done"] = now()
+        else:
+            run["problem"] = args.failed.strip() or "Failed"
+        return code(shot)
+
+    print(update(edit) + (" has a new take in the cut." if path else " marked as failed. Don't retry without a new approval."))
+
+
+def set_method(args):
+    def edit(board):
+        shot = find_scene(board, args.scene)
+        run = shot.get("generation") or {}
+        if run.get("sent") is not None and run.get("done") is None and run.get("problem") is None:
+            raise ValueError(f"A run for {code(shot)} is already under way.")
+        fields = {key: getattr(args, key) for key in ("provider", "model", "prompt", "estimate") if getattr(args, key) is not None}
+        if fields.get("provider") not in (None, run.get("provider")):
+            run = {key: run[key] for key in ("prompt",) if key in run}
+        elif fields.get("model") not in (None, run.get("model")):
+            run.pop("estimate", None)
+        run.update(fields)
+        if not run.get("provider"):
+            raise ValueError("Give --provider first, or --provider Blender for a local render.")
+        shot["generation"] = run
+        return code(shot)
+
+    print("Proposed for " + update(edit) + ". Only the director can approve the run, in Shepherdr.")
+
+
+def set_providers(args):
+    if sys.stdin.isatty():
+        raise ValueError('Pass the list on standard input: {"providers":[{"name":"…","models":[{"id":"…","name":"…","estimate":"…"}]}]}')
+    data = json.loads(sys.stdin.read(1024 * 1024))
+    items = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError('Expected {"providers":[…]}.')
+    clean = []
+    for item in items:
+        models = [compact({key: str(m[key]) for key in ("id", "name", "estimate") if m.get(key) is not None}) for m in item.get("models") or []]
+        if not isinstance(item.get("name"), str) or not item["name"].strip() or any("id" not in m for m in models):
+            raise ValueError("Every provider needs a name and every model an id.")
+        clean.append(dict(name=item["name"].strip(), models=models))
+    if len({p["name"] for p in clean}) != len(clean):
+        raise ValueError("Provider names must be distinct.")
+    load()
+    os.makedirs("storyboard", exist_ok=True)
+    if os.path.islink("storyboard"):
+        raise ValueError("Expected an ordinary storyboard folder.")
+    replace(PROVIDERS, (json.dumps(dict(updated=now(), providers=clean), indent=2, ensure_ascii=False) + "\n").encode("utf-8"))
+    print(f"Saved {len(clean)} providers.")
+
+
+def work():
     parser = argparse.ArgumentParser(prog="shepherdr storyboard", description=__doc__, allow_abbrev=False)
+    actions = parser.add_subparsers(dest="action", required=True)
+
+    def action(name, run, text):
+        sub = actions.add_parser(name, help=text, description=text, allow_abbrev=False)
+        sub.set_defaults(run=run)
+        return sub
+
+    sub = action("reviews", show_reviews, "Print reviews and their scenes as JSON. Without IDs, those the director sent.")
+    sub.add_argument("ids", nargs="*", metavar="ID")
+    sub.add_argument("--all", action="store_true", help="Every open review")
+    for name, text in (("done", "Hand a review to the director to validate."), ("blocked", "Say why a review can't be done.")):
+        sub = action(name, answer, text)
+        sub.add_argument("ids", nargs="+", metavar="ID")
+        sub.add_argument("--message", required=True, help="What changed, or why not. - reads standard input")
+        if name == "done":
+            sub.add_argument("--file", help="A result to compare with the original")
+    sub = action("take", add_take, "Add a take to a scene and put it in the cut. The previous one stays.")
+    sub.add_argument("scene")
+    sub.add_argument("path")
+    sub.add_argument("--label")
+    sub.add_argument("--start", type=float, default=0, help="Where the clip starts, in seconds")
+    sub.add_argument("--keep-current", action="store_true", help="Add it as an alternative only")
+    sub = action("asset", add_asset, "Link a file to a scene.")
+    sub.add_argument("scene")
+    sub.add_argument("path")
+    sub.add_argument("--role", choices=ROLES, required=True)
+    sub.add_argument("--label")
+    sub = action("generated", generated, "Report the approved run of a scene.")
+    sub.add_argument("scene")
+    sub.add_argument("path", nargs="?")
+    sub.add_argument("--label")
+    sub.add_argument("--failed", metavar="WHY")
+    sub = action("method", set_method, "Propose how to generate a scene. It never approves spending.")
+    sub.add_argument("scene")
+    for name in ("provider", "model", "prompt", "estimate"):
+        sub.add_argument("--" + name)
+    action("providers", set_providers, "Save the generation tools of this session from JSON on standard input.")
+    args = parser.parse_args()
+    args.run(args)
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] not in ("new", "import", "-h", "--help") and not sys.argv[1].startswith("-"):
+        return work()
+    parser = argparse.ArgumentParser(prog="shepherdr storyboard", description=__doc__, allow_abbrev=False,
+                                     epilog="Also: reviews, done, blocked, take, asset, generated, method, providers. Each has --help.")
     parser.add_argument("action", choices=("new", "import"))
     parser.add_argument("--title", help="Production title (defaults to the current folder's name)")
     parser.add_argument("--presentation", action="store_true", help="Wait for manual advances between scenes")
@@ -177,5 +535,7 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except (KeyError, TypeError, AttributeError):
+        sys.exit(f"shepherdr storyboard: {BOARD} has an incomplete or invalid record. Check its format.")
     except (OSError, ValueError) as error:
         sys.exit(f"shepherdr storyboard: {error}")

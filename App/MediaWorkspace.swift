@@ -8,26 +8,24 @@ struct MediaWorkArea: View {
     let model: AppModel
     @Bindable var studio: MediaStudio
     let workspace: SessionWorkspace
-    let preview: Bool
     @ViewState private var showsWarnings = false
     @ViewState private var toolTarget: MediaRecipient?
     @ViewState private var dropTarget = false
     @ViewState private var showsBatch = false
-    @ViewState private var showsNavigator = true
 
-    private var canInspect: Bool {
-        preview || studio.shot != nil || studio.playback.a != nil || studio.review != nil || studio.proposal != nil
+    private var hasContent: Bool {
+        !studio.project.shots.isEmpty || studio.playback.a != nil || studio.review != nil || studio.proposal != nil || studio.hasCut
     }
-    private var inspecting: Bool { canInspect && (preview ? studio.showsPreviewReviews : studio.showsInspector) }
+    private var inspecting: Bool { hasContent && studio.showsInspector }
 
     var body: some View {
         VStack(spacing: 0) {
             toolbar
             Divider()
-            if studio.diskChanged { changed }
-            if !studio.pendingReviews.isEmpty {
+            if let problem = studio.diskProblem { changed(problem) }
+            if studio.isSending {
                 HStack {
-                    Text("\(studio.pendingReviews.count) queued for \(studio.recipient?.name ?? "agent") · sends when ready")
+                    Text("Batch queued for \(studio.recipient?.name ?? "agent") · sends when ready")
                         .font(Theme.mono(10)).foregroundStyle(Theme.amber).lineLimit(1)
                     Spacer()
                     Button("STOP SENDING") { studio.cancelPendingReviews() }
@@ -73,58 +71,35 @@ struct MediaWorkArea: View {
         .sheet(isPresented: $showsBatch) {
             MediaBatchSheet(model: model, studio: studio)
         }
+        .sheet(isPresented: $studio.showsHistory) { MediaHistorySheet(studio: studio) }
         .task { await studio.monitor() }
         .onChange(of: studio.documentRequest, initial: true) {
             guard let url = studio.documentRequest else { return }
             studio.documentRequest = nil
             workspace.files.open(url)
         }
-        .onAppear { studio.navigate(to: preview ? .preview : .scenes, in: workspace) }
-        .onChange(of: studio.surface) {
-            guard workspace.panel?.isProduction == true else { return }
-            if studio.surface == .finalCut { workspace.show(.preview) }
-            else if studio.surface != .storyboard || !preview || !studio.hasCut {
-                workspace.show(.scenes)
-                ensureScene()
-            }
-        }
-        .onChange(of: studio.project.shots.first?.id) { ensureScene() }
-        .onChange(of: studio.busy) { if studio.busy == nil { ensureScene() } }
-        .onChange(of: studio.rail) { studio.search = ""; showsNavigator = true }
+        .onAppear { studio.navigate(to: .storyboard, in: workspace) }
+        .onChange(of: studio.project.shots.first?.id) { showFirst() }
+        .onChange(of: studio.busy) { if studio.busy == nil { showFirst() } }
+        .onChange(of: studio.showsLibrary) { studio.search = "" }
         .onDisappear {
             studio.playback.pause()
             studio.search = ""
         }
     }
 
-    private func ensureScene() {
-        guard workspace.panel == .scenes, studio.surface == .storyboard, studio.busy == nil,
-              studio.review == nil, studio.proposal == nil, let scene = studio.shot ?? studio.project.shots.first else { return }
-        studio.showScene(scene)
+    /// A storyboard that just got its first scene has nothing on screen yet.
+    private func showFirst() {
+        guard studio.surface == .storyboard, studio.busy == nil, studio.review == nil, studio.proposal == nil else { return }
+        studio.showCurrent()
     }
 
     private var toolbar: some View {
         HStack(spacing: 4) {
-            if !preview {
-                MediaIcon("sidebar.left", "Toggle scene thumbnails", tint: showsNavigator ? Theme.cyan : Theme.dim) {
-                    showsNavigator.toggle()
-                }
-                Menu {
-                    ForEach(MediaStudio.Rail.allCases, id: \.self) { item in
-                        Button(item == .board ? "Scenes" : item.rawValue) { studio.rail = item; showsNavigator = true }
-                    }
-                    Divider()
-                    Button("Add Scene…") { studio.addPlaceholder() }
-                    Button("Refresh Files and Replies") { studio.refresh() }
-                } label: {
-                    Image(systemName: studio.rail == .board ? "rectangle.stack" : studio.rail == .assets ? "photo.stack" : "text.bubble")
-                        .foregroundStyle(Theme.cyan).frame(width: 23, height: 23)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("Scene thumbnails, media library and review history")
-            }
+            MediaIcon("photo.stack", "Library", tint: studio.showsLibrary ? Theme.phosphor : Theme.cyan) { studio.showsLibrary.toggle() }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 7) {
-                    Text(preview ? studio.project.settings.title : studio.shot?.code ?? "Scenes")
+                    Text(studio.project.settings.title)
                         .font(Theme.mono(11, .bold)).foregroundStyle(Theme.text)
                     Text(headerState).font(Theme.mono(10)).foregroundStyle(studio.isDirty ? Theme.amber : Theme.dim)
                 }.fixedSize()
@@ -150,6 +125,8 @@ struct MediaWorkArea: View {
                     }
                     MediaIcon("wand.and.stars", "Generation tools", tint: Theme.lilac) { tools() }
                         .disabled(model.mediaRecipient(for: studio) == nil)
+                    MediaIcon("clock.arrow.circlepath", "Versions of this storyboard", tint: Theme.cyan) { studio.showsHistory = true }
+                        .disabled(studio.history == nil)
                     MediaIcon("arrow.uturn.backward", "Undo cut edit") { studio.undo() }.disabled(!studio.canUndo)
                     MediaIcon("arrow.uturn.forward", "Redo cut edit") { studio.redo() }.disabled(!studio.canRedo)
                 }.fixedSize()
@@ -158,6 +135,8 @@ struct MediaWorkArea: View {
             Menu {
                 Button("Storyboard Settings…") { studio.showsConfiguration = true }
                 Button("Generation Tools…") { tools() }.disabled(model.mediaRecipient(for: studio) == nil)
+                Button("Versions…") { studio.showsHistory = true }.disabled(studio.history == nil)
+                Button("Add Scene…") { studio.addPlaceholder() }
                 Button("Undo Cut Edit") { studio.undo() }.disabled(!studio.canUndo)
                 Button("Redo Cut Edit") { studio.redo() }.disabled(!studio.canRedo)
                 Button("Refresh Files and Replies") { studio.refresh() }
@@ -170,26 +149,27 @@ struct MediaWorkArea: View {
             } label: {
                 Image(systemName: "ellipsis.circle").frame(width: 22, height: 23)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Storyboard actions and export")
-            Button("SAVE") { studio.save() }
-                .buttonStyle(ConsoleButtonStyle(tint: studio.isDirty ? Theme.amber : Theme.dim, compact: true))
-                .fixedSize().disabled(!studio.canSave).help("Save storyboard (⌘S)")
+            // Only the first storyboard needs a decision. After that every edit saves itself.
+            if !studio.hasStoryboard, studio.hasCut {
+                Button("SAVE") { studio.save() }
+                    .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, compact: true))
+                    .fixedSize().disabled(!studio.canSave).help("Create storyboard.json (⌘S)")
+            }
             Button {
                 studio.playback.pause()
                 showsBatch = true
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "tray.full")
-                    Text("BATCH \(studio.stagedReviews.count)")
+                    Image(systemName: "paperplane")
+                    Text("SEND \(studio.batchCount)")
                 }
             }
-            .buttonStyle(ConsoleButtonStyle(tint: studio.stagedReviews.isEmpty ? Theme.dim : Theme.phosphor,
-                                            prominent: !studio.stagedReviews.isEmpty, compact: true))
-            .fixedSize().help("Check this batch and send one instruction to the active agent")
-            if canInspect {
-                MediaIcon(preview ? "text.bubble" : "sidebar.right", preview ? "Toggle preview reviews" : "Toggle scene inspector",
-                          tint: inspecting ? Theme.phosphor : Theme.dim) {
-                    if preview { studio.showsPreviewReviews.toggle() }
-                    else { studio.showsInspector.toggle() }
+            .buttonStyle(ConsoleButtonStyle(tint: studio.batchCount == 0 ? Theme.dim : Theme.phosphor,
+                                            prominent: studio.batchCount > 0, compact: true))
+            .fixedSize().disabled(studio.batchCount == 0).help("Send the new reviews and approved scenes to the agent")
+            if hasContent {
+                MediaIcon("sidebar.right", "Toggle scene details and reviews", tint: inspecting ? Theme.phosphor : Theme.dim) {
+                    studio.showsInspector.toggle()
                 }
             }
         }
@@ -205,62 +185,53 @@ struct MediaWorkArea: View {
     private var headerState: String {
         if studio.previous != nil { return "Previous edit" }
         if studio.playback.isCut && studio.playback.stale { return studio.playback.building ? "Building…" : "Stale draft" }
-        if studio.isDirty { return "Unsaved" }
-        if studio.playback.isCut { return "PREVIEW · \(studio.playback.built?.id.prefix(7) ?? "…")" }
+        if studio.isDirty { return studio.hasStoryboard ? "Saving…" : "Unsaved" }
+        if studio.playback.isCut { return studio.isolatesScene ? "Scene" : "Saved" }
         if studio.surface == .source { return "SOURCE" }
         if let revision = studio.revision { return "Saved · \(revision.prefix(7))" }
         return "In memory"
     }
 
-    private var changed: some View {
+    private func changed(_ problem: String) -> some View {
         HStack {
-            Text("Project changed on disk").font(Theme.mono(11)).foregroundStyle(Theme.amber)
+            Text(problem).font(Theme.mono(11)).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
             Spacer()
-            if studio.isDirty {
-                Button("SAVE COPY…") { studio.saveCopy() }.buttonStyle(ConsoleButtonStyle(compact: true))
-            }
-            Button("RELOAD…") { model.reloadMedia(studio) }
-                .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, compact: true))
+            Button("RESTORE FILE") { studio.rewriteStoryboard() }
+                .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, compact: true)).disabled(studio.busy != nil)
+                .help("Write the version on screen to storyboard.json. The broken file is kept with the history.")
         }.padding(9).background(Theme.amber.opacity(0.08))
     }
 
     private var editor: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let rail = !preview && showsNavigator
-            let railWidth = rail ? min(studio.rail == .board ? 200 : 235, max(98, width * (studio.rail == .board ? 0.225 : 0.29))) : 0
+            let railWidth = studio.showsLibrary ? min(235, max(120, width * 0.29)) : 0
             let sideBySide = width - railWidth >= 476
-            let infoWidth = min(268, max(222, width * 0.30))
+            let infoWidth = min(290, max(222, width * 0.32))
             HStack(spacing: 0) {
-                if rail {
+                if studio.showsLibrary {
                     MediaSidebar(studio: studio).frame(width: railWidth).clipped()
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    if preview && !studio.hasCut {
-                        Text("Add a scene or soundtrack to preview this project.")
-                            .foregroundStyle(Theme.dim).padding().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if studio.surface == .storyboard && studio.project.shots.isEmpty {
-                        MediaBoard(model: model, studio: studio) {
-                            studio.rail = .assets
-                            showsNavigator = true
-                        }.disabled(studio.busy != nil)
+                    if studio.surface == .storyboard && studio.project.shots.isEmpty {
+                        MediaBoard(model: model, studio: studio) { studio.showsLibrary = true }.disabled(studio.busy != nil)
                     } else {
                         MediaViewer(studio: studio, playback: studio.playback)
                             .disabled(studio.busy != nil).clipped()
                     }
-                    if preview && studio.hasCut {
+                    if studio.hasCut {
                         MediaFilmstrip(studio: studio, small: geo.size.height < 500 || (inspecting && !sideBySide))
                     }
                     if inspecting && !sideBySide {
                         Divider()
-                        MediaInspector(studio: studio, preview: preview).frame(height: min(250, geo.size.height * 0.36))
+                        MediaInspector(model: model, studio: studio).frame(height: min(280, geo.size.height * 0.4))
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
                 if inspecting && sideBySide {
                     Divider()
-                    MediaInspector(studio: studio, preview: preview).frame(width: infoWidth)
+                    MediaInspector(model: model, studio: studio).frame(width: infoWidth)
                 }
             }
         }
@@ -302,6 +273,7 @@ private struct MediaFilmstrip: View {
 
     var body: some View {
         let active = studio.activeSpan?.id
+        let cues = Dictionary(grouping: studio.timelineCues, by: \.sceneID)
         let track = studio.project.soundtrack
         VStack(alignment: .leading, spacing: 6) {
             header
@@ -320,7 +292,7 @@ private struct MediaFilmstrip: View {
                         ScrollView(.horizontal) {
                             LazyHStack(spacing: 3) {
                                 ForEach(studio.timeline.spans) { span in
-                                    cell(span, active: span.id == active, scale: scale)
+                                    cell(span, active: span.id == active, scale: scale, cues: (cues[span.id] ?? []).map(\.cue))
                                 }
                                 if tail > 0 { musicTail(scale: scale).id("tail/") }
                             }
@@ -332,6 +304,7 @@ private struct MediaFilmstrip: View {
                 }
             }
             .frame(height: small ? 40 : track == nil ? 67 : 88)
+            .onWheel { studio.playback.step(frames: $0) }
         }
         .padding(.horizontal, 12).padding(.top, 5).padding(.bottom, 10)
         .background(Theme.raised.opacity(0.5))
@@ -351,18 +324,28 @@ private struct MediaFilmstrip: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Text("FINAL CUT").font(Theme.mono(10, .bold)).tracking(1).foregroundStyle(Theme.dim)
+            if !studio.project.shots.isEmpty {
+                Picker("Play", selection: Binding(get: { studio.isolatesScene }, set: { studio.isolateScene($0) })) {
+                    Text("All").tag(false)
+                    Text("Scene").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.mini).fixedSize()
+                .help("Play the whole cut or loop through one scene at a time")
+            }
             Text(MediaTime(seconds: cutSeconds).clock)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Theme.text).fixedSize()
             if studio.project.unpinnedCount > 0 {
                 Button("PIN \(studio.project.unpinnedCount)") { studio.pinCut() }
-                    .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, compact: true))
+                    .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, compact: true)).fixedSize()
                     .help("These inputs follow paths. Pin their SHA-256 revisions without changing the files.")
             } else {
                 Image(systemName: "lock.fill").foregroundStyle(Theme.dim).help("Selected inputs are pinned to revisions")
             }
             if studio.canSplitHere {
-                Button("SPLIT HERE") { studio.splitHere() }.buttonStyle(ConsoleButtonStyle(compact: true))
+                ViewThatFits(in: .horizontal) {
+                    Button("SPLIT HERE") { studio.splitHere() }.buttonStyle(ConsoleButtonStyle(compact: true)).fixedSize()
+                    MediaIcon("scissors", "Split here", tint: Theme.phosphor) { studio.splitHere() }
+                }
             }
             Spacer(minLength: 0)
             if let bed = studio.project.soundtrack {
@@ -375,9 +358,14 @@ private struct MediaFilmstrip: View {
                     .help(studio.hasMusicHere ? "Inspect the soundtrack at the playhead" : "Inspect the soundtrack")
                 MediaIcon("xmark", "Remove soundtrack") { studio.removeSoundtrack() }
             } else {
-                Text("Clip audio").foregroundStyle(Theme.dim)
+                // The first thing to go in a narrow panel.
+                ViewThatFits(in: .horizontal) {
+                    Text("Clip audio").foregroundStyle(Theme.dim)
+                    Color.clear.frame(width: 0, height: 1)
+                }
             }
             if !studio.project.shots.isEmpty {
+                MediaIcon("plus", "Add scene") { studio.addPlaceholder() }.disabled(studio.requestedStoryboard)
                 MediaIcon("minus.magnifyingglass", "Zoom out") { zoom /= 2 }.disabled(zoom <= 0.5)
                 MediaIcon("plus.magnifyingglass", "Zoom in") { zoom *= 2 }.disabled(zoom >= 8)
             }
@@ -409,10 +397,10 @@ private struct MediaFilmstrip: View {
         .help("The picture ends at \(studio.timeline.duration.clock). Review the rest of the soundtrack over black.")
     }
 
-    private func cell(_ span: MediaTimeline.Span, active: Bool, scale: Double) -> some View {
+    private func cell(_ span: MediaTimeline.Span, active: Bool, scale: Double, cues: [MediaStudio.Cue]) -> some View {
         let shot = span.shot
         let width = min(1400, max(52, shot.duration.seconds * scale))
-        let take = shot.selected
+        let take = shot.picture
         let progress = active && studio.cutPosition != nil ? (studio.scenePosition?.seconds ?? 0) / shot.duration.seconds : -1
         return VStack(spacing: 3) {
             ZStack(alignment: .bottomLeading) {
@@ -426,6 +414,8 @@ private struct MediaFilmstrip: View {
                 }
                 HStack(spacing: 4) {
                     Text(shot.code).lineLimit(1)
+                    if studio.isApproved(shot) { Image(systemName: "wand.and.stars").foregroundStyle(Theme.lilac).help("Approved to generate") }
+                    else if shot.generation?.isRunning == true { Image(systemName: "hourglass").foregroundStyle(Theme.lilac).help("Sent to generate") }
                     if studio.project.settings.playback == .presentation, shot.advance != .auto { Image(systemName: "pause.fill") }
                     if width > 78, shot.clipAudio == .mute { Image(systemName: "speaker.slash") }
                     if width > 90, !(shot.effects ?? []).isEmpty { Image(systemName: "camera.filters") }
@@ -458,14 +448,48 @@ private struct MediaFilmstrip: View {
         .contentShape(Rectangle())
         .onTapGesture { location in
             let time = MediaTime(seconds: span.start.seconds + shot.duration.seconds * location.x / width)
-            studio.goTo(span, near: time)
+            studio.choose(span, near: time)
         }
-        .accessibilityElement(children: .ignore)
+        .overlay(alignment: .topLeading) {
+            ForEach(cues) { cue in
+                Button { studio.focusReview(cue.note) } label: {
+                    MediaReviewMark(note: cue.note, exact: cue.exact).frame(width: 15, height: 15).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .offset(x: max(0, min(width - 15, width * (cue.time.seconds - span.start.seconds) / shot.duration.seconds - 7.5)), y: 5)
+                .help("\(cue.note.stage.label) · \(cue.note.text)")
+                .accessibilityLabel("Open review: \(cue.note.text)")
+            }
+        }
+        .draggable("shepherdr-shot/\(shot.id)")
+        .dropDestination(for: String.self) { payload, _ in
+            let shots = studio.project.shots
+            guard let token = payload.first, let item = shots.first(where: { token == "shepherdr-shot/\($0.id)" }),
+                  let index = shots.firstIndex(where: { $0.id == shot.id }) else { return false }
+            studio.move(item.id, to: index)
+            return true
+        }
+        .contextMenu { menu(for: shot) }
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Go to \(shot.title) at \(span.start.clock)")
         .accessibilityAddTraits(.isButton)
-        .accessibilityAction { studio.goTo(span) }
+        .accessibilityAction { studio.choose(span) }
         .help("\(span.start.clock) · \(shot.title) · \(shot.duration.length)")
         .id(span.id)
+    }
+
+    @ViewBuilder private func menu(for shot: MediaShot) -> some View {
+        let index = studio.project.shots.firstIndex { $0.id == shot.id } ?? 0
+        Button("Add Review…") { studio.reviewScene(shot) }
+        Divider()
+        Button("Edit Scene…") { studio.editingShot = shot }
+        Button("Set Concept…") { studio.chooseReferences(for: shot, as: .concept) }
+        Button("Link Files…") { studio.chooseReferences(for: shot) }
+        Button("Split Scene…") { studio.dividing = shot }
+        Divider()
+        Button("Move Earlier") { studio.move(shot.id, to: index - 1) }.disabled(index == 0)
+        Button("Move Later") { studio.move(shot.id, to: index + 1) }.disabled(index + 1 >= studio.project.shots.count)
+        Button("Remove from Cut", role: .destructive) { studio.remove(shot.id) }
     }
 
     private func sound(in span: MediaTimeline.Span, width: CGFloat) -> some View {
@@ -536,7 +560,7 @@ struct StoryboardSetup: View {
                         .font(Theme.mono(11)).foregroundStyle(Theme.dim)
                     Button("Try Again") { studio.open(opening.root) }
                 }.frame(maxHeight: .infinity)
-            } else if studio.diskChanged && studio.isDirty {
+            } else if studio.diskProblem != nil && studio.isDirty {
                 VStack(alignment: .leading, spacing: 16) {
                     Label("The storyboard changed on disk", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(Theme.amber).font(Theme.mono(14, .semibold))
@@ -549,7 +573,7 @@ struct StoryboardSetup: View {
                     if let message = studio.message { Text(message).font(Theme.mono(11)).foregroundStyle(Theme.dim) }
                 }.padding(24).frame(maxHeight: .infinity)
             } else if let target = model.mediaRecipient(for: studio) {
-                if studio.diskChanged && !studio.requestedStoryboard {
+                if studio.diskProblem != nil && !studio.requestedStoryboard {
                     VStack(spacing: 18) {
                         Text("The storyboard changed on disk.")
                         Button("Reload") { model.reloadMedia(studio) }

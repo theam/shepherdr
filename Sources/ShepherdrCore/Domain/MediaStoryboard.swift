@@ -32,21 +32,93 @@ public actor StoryboardDiscovery {
 /// A scene may depend on non-playable resources (a brief, rig, Blender scene, script…).
 /// A link never grants permission to run it.
 public struct MediaReference: Codable, Hashable, Sendable, Identifiable {
+    /// The concept is the scene's master picture, at most one. Frames belong to the shot,
+    /// references guide a generation and sources (such as a .blend) produce it.
+    public enum Role: String, Codable, Hashable, Sendable, CaseIterable { case concept, frame, reference, source }
+
     public let id: String
     public let path: String
     public let label: String
     public let sha256: String?
+    public var role: Role?
 
-    public init(id: String = UUID().uuidString, path: String, label: String = "", sha256: String? = nil) {
+    public init(id: String = UUID().uuidString, path: String, label: String = "", sha256: String? = nil, role: Role? = nil) {
         self.id = id
         self.path = path
         self.label = label
         self.sha256 = sha256
+        self.role = role
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? path
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        role = try c.decodeIfPresent(String.self, forKey: .role).flatMap(Role.init)
+    }
+
+    /// Links made before roles existed fall where their file type suggests.
+    public var kind: Role { role ?? (MediaKind.detect(path) == nil ? .source : .reference) }
     public var name: String { label.isEmpty ? (path as NSString).lastPathComponent : label }
     public var playable: MediaTake? {
         MediaKind.detect(path) == nil ? nil : MediaTake(id: id, path: path, label: label, sha256: sha256)
+    }
+}
+
+/// How to produce a scene's clip. The approval to spend is never stored here: agents can
+/// edit this file, so Shepherdr keeps approvals on this Mac, tied to these exact values.
+public struct MediaGeneration: Codable, Hashable, Sendable {
+    public static let blender = "Blender"
+    public var provider: String
+    public var model: String?
+    public var prompt: String?
+    /// The agent's price for one run, with its unit, such as "35 credits".
+    public var estimate: String?
+    public var sent: String?
+    public var done: String?
+    public var problem: String?
+
+    public init(provider: String, model: String? = nil, prompt: String? = nil, estimate: String? = nil) {
+        self.provider = provider
+        self.model = model
+        self.prompt = prompt
+        self.estimate = estimate
+    }
+
+    public var isLocal: Bool { provider == Self.blender }
+    public var isRunning: Bool { sent != nil && done == nil && problem == nil }
+}
+
+/// What the agent reports it can use, in storyboard/providers.json. Only the agent knows
+/// which tools its session has.
+public struct MediaProviders: Codable, Hashable, Sendable {
+    public static let path = "storyboard/providers.json"
+    public struct Model: Codable, Hashable, Sendable, Identifiable {
+        public let id: String
+        public let name: String?
+        public let estimate: String?
+        public init(id: String, name: String? = nil, estimate: String? = nil) {
+            self.id = id
+            self.name = name
+            self.estimate = estimate
+        }
+    }
+    public struct Provider: Codable, Hashable, Sendable, Identifiable {
+        public var id: String { name }
+        public let name: String
+        public let models: [Model]?
+        public init(name: String, models: [Model]? = nil) {
+            self.name = name
+            self.models = models
+        }
+    }
+    public let updated: String?
+    public let providers: [Provider]
+    public init(updated: String? = nil, providers: [Provider]) {
+        self.updated = updated
+        self.providers = providers
     }
 }
 
@@ -81,6 +153,35 @@ public struct MediaSceneVersion: Codable, Hashable, Sendable, Identifiable {
 }
 
 extension MediaShot {
+    public var concept: MediaReference? { assets?.first { $0.role == .concept } }
+    public func assets(_ kind: MediaReference.Role) -> [MediaReference] { (assets ?? []).filter { $0.kind == kind } }
+
+    /// What this scene shows in the cut. Without a take or a card, its concept picture.
+    public var picture: MediaTake? {
+        if let selected { return selected }
+        guard card == nil, let concept = concept?.playable, MediaKind.detect(concept.path) == .image else { return nil }
+        return concept
+    }
+
+    /// A scene has one concept. A new one keeps the old as a reference.
+    public mutating func assign(_ role: MediaReference.Role, to id: String) {
+        guard var list = assets, let index = list.firstIndex(where: { $0.id == id }) else { return }
+        if role == .concept { for i in list.indices where list[i].role == .concept { list[i].role = .reference } }
+        list[index].role = role
+        assets = list
+    }
+
+    /// The approval covers these exact values. Any later edit asks the director again.
+    public var generationFingerprint: String? {
+        guard let generation else { return nil }
+        struct Terms: Encodable { let scene, provider: String; let model, prompt, estimate: String?; let duration: MediaTime; let inputs: [String] }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let terms = Terms(scene: id, provider: generation.provider, model: generation.model, prompt: generation.prompt,
+                          estimate: generation.estimate, duration: duration, inputs: (assets ?? []).map { "\($0.kind.rawValue) \($0.path)" })
+        return (try? encoder.encode(terms)).map(MediaFiles.hash)
+    }
+
     public func owns(_ review: MediaReview) -> Bool {
         guard let target = review.shotID else { return false }
         return target == id || ancestors?.contains(target) == true

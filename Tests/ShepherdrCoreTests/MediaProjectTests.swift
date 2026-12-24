@@ -196,30 +196,24 @@ struct MediaProjectTests {
         #expect(loaded.project == project)
         let path = try #require(review.framePath)
         #expect(try Data(contentsOf: root.appendingPathComponent(path)) == evidence)
-        let message = try review.packet(projectID: project.id)
-        #expect(message.contains(review.id) && message.contains(path) && message.contains("source.mov"))
+        let message = try MediaBatch(reviews: [review]).prompt(projectID: project.id)
+        #expect(message.contains(review.id) && message.contains("Do not spend credits"))
         #expect(!message.contains(root.path))
         try Data("new".utf8).write(to: file, options: .atomic)
         await #expect(throws: MediaProblem.self) { try await MediaFiles.verified(take, in: root) }
         #expect(try await repo.read()?.project.reviews.first == review)
     }
 
-    @Test func reviewJSONSurvivesProcessArgumentNormalizationByteForByte() throws {
-        let text = "Más luz 🎬\nCréditos \u{65}\u{301} · \"夜\""
-        let path = "Vídeos/Árbol.mov"
-        let project = "Película"
-        let note = MediaReview(text: text, shotID: "Prólogo", source: MediaTake(path: path, sha256: sha), time: .zero)
-        let single = try note.packet(projectID: project)
-        let batch = try MediaReview.batchPacket([note], projectID: project, batchID: UUID())
-        for prompt in [single, batch] {
-            let wire = prompt.decomposedStringWithCanonicalMapping
-            let line = try #require(wire.split(separator: "\n").last)
-            let record = try JSONSerialization.jsonObject(with: Data(line.utf8))
-            let item = try #require((record as? [[String: Any]])?.first ?? record as? [String: Any])
-            for (key, original) in ["text": text, "path": path, "projectID": project, "shotID": "Prólogo"] {
-                let received = try #require(item[key] as? String)
-                #expect(received.utf8.elementsEqual(original.utf8))
-            }
+    @Test func batchJSONSurvivesProcessArgumentNormalizationByteForByte() throws {
+        let words = "Más luz 🎬\nCréditos \u{65}\u{301} · \"夜\""
+        var scene = MediaShot(id: "Prólogo", title: "Noche")
+        scene.generation = MediaGeneration(provider: "Vídeo", model: "m1", prompt: words, estimate: "2 €")
+        let prompt = try MediaBatch(reviews: [], generations: [scene]).prompt(projectID: "Película")
+        let wire = prompt.decomposedStringWithCanonicalMapping
+        let start = try #require(wire.range(of: "[{")), end = try #require(wire.range(of: "}]"))
+        let item = try #require((JSONSerialization.jsonObject(with: Data(wire[start.lowerBound..<end.upperBound].utf8)) as? [[String: Any]])?.first)
+        for (key, original) in ["prompt": words, "provider": "Vídeo", "sceneID": "Prólogo", "estimate": "2 €"] {
+            #expect(try #require(item[key] as? String).utf8.elementsEqual(original.utf8))
         }
     }
 

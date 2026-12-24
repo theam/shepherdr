@@ -62,6 +62,14 @@ struct MediaStudioTests {
         try AVAudioFile(forWriting: root.appendingPathComponent("song.wav"), settings: format.settings).write(from: buffer)
     }
 
+    /// The whole path of one review: written, confirmed and sent.
+    private func send(_ draft: MediaNoteDraft, _ text: String, frame: Bool, _ studio: MediaStudio, _ cluster: ClusterStore) async {
+        studio.addReview(draft, text: text, includeFrame: frame)
+        await studio.waitForJob()
+        studio.dispatchBatch(to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+    }
+
     @Test func startsEmptyWithoutAPlayerOrAnAgent() {
         let studio = MediaStudio()
         #expect(studio.root == nil)
@@ -106,8 +114,7 @@ extension MediaStudioTests {
                                     in: CGRect(x: 0, y: 0, width: 640, height: 360), width: 1280, height: 720)
         studio.composeNote()
         let draft = try #require(studio.noteDraft)
-        studio.submit(draft, text: "Adjust just this edge", includeFrame: true, to: target, through: cluster)
-        try await wait { studio.busy == nil }
+        await send(draft, "Adjust just this edge", frame: true, studio, cluster)
         #expect(studio.problem == nil)
         let note = try #require(try await repo.read()?.project.reviews.first)
         #expect(note.region?.x == 70)
@@ -118,17 +125,18 @@ extension MediaStudioTests {
         #expect(sent.count == 1)
         #expect(sent.first?.contains("local/test:p1") == true)
         #expect(sent.first?.contains(note.id) == true)
-        #expect(sent.first?.contains("Adjust just this edge") == true)
+        #expect(sent.first?.contains("Adjust just this edge") == false) // The agent reads it with the command.
+        #expect(note.stage == .sent && studio.nextReviews.isEmpty)
         #expect(studio.reviewCues.map(\.time) == [note.time])
         studio.showCut()
         try await wait { !viewer.building && !viewer.seeking }
         #expect(studio.reviewCues.first?.id == note.id)
-        #expect(studio.reviewCues.first?.time == note.cutTime)
-        studio.resolve(note)
+        #expect(studio.reviewCues.first?.time.cmTime == note.cutTime?.cmTime)
+        studio.accept(note)
         #expect(studio.reviewCues.isEmpty)
-        let resolved = try #require(studio.project.reviews.first)
-        studio.resolve(resolved)
-        #expect(studio.reviewCues.count == 1)
+        studio.reopen(note)
+        #expect(studio.reviewCues.count == 1 && studio.nextReviews.map(\.id) == [note.id])
+        await studio.flush()
 
         // Simulate an existing agent writing files in its own checkout. No GUI or SDK needed.
         try await movie("fix.mp4", in: root)
@@ -160,10 +168,10 @@ extension MediaStudioTests {
         try await wait { !viewer.building && !viewer.seeking }
         #expect(viewer.built == studio.project.cut)
         #expect(viewer.preview?.warnings.isEmpty == true)
-        #expect(studio.reviewCues.isEmpty)
-        studio.resolve(note)
-        studio.save()
-        try await wait { studio.busy == nil }
+        // The picture was replaced. The review stays at its moment of the scene, as approximate.
+        #expect(studio.reviewCues.first?.exact == false && studio.reviewCues.first?.time.seconds == 0.2)
+        studio.accept(note)
+        await studio.flush()
         let reloaded = try #require(try await repo.read())
         #expect(reloaded.project.reviews.first?.resolved != nil)
         #expect(reloaded.project.shots.first?.selected?.sha256 == digest)
@@ -184,14 +192,10 @@ extension MediaStudioTests {
         #expect(viewer.a?.error == nil && viewer.region == note.region)
         #expect(viewer.b?.frame?.time.cmTime == CMTime(value: 4, timescale: 5))
         let current = try #require(studio.review)
-        studio.sendExisting(current)
-        let again = try #require(studio.noteDraft)
-        studio.submit(again, text: current.text, includeFrame: false, to: target, through: cluster)
-        try await wait { studio.busy == nil }
-        #expect(studio.problem?.contains("Not sent") == true)
-        #expect(studio.stagedReviews.isEmpty) // Resolved notes stay out of future drafts.
+        #expect(current.stage == .accepted && studio.batchCount == 0)
+        studio.dispatchBatch(to: target, through: cluster)
+        #expect(studio.problem != nil)
         #expect(await client.prompts.count == 1)
-        #expect(try await repo.read()?.revision == reloaded.revision)
         let evidence = try #require(note.framePath)
         try Data("changed".utf8).write(to: root.appendingPathComponent(evidence))
         studio.refresh()
@@ -245,8 +249,7 @@ extension MediaStudioTests {
         try await wait { !player.seeking }
         studio.composeNote()
         let draft = try #require(studio.noteDraft)
-        studio.submit(draft, text: "Check sync", includeFrame: false, to: studio.recipient, through: cluster)
-        try await wait { studio.busy == nil }
+        await send(draft, "Check sync", frame: false, studio, cluster)
         let review = try #require(studio.project.reviews.first)
         #expect(studio.reviewCues.map(\.time) == [review.time])
         studio.showReview(review)
@@ -356,7 +359,7 @@ extension MediaStudioTests {
         #expect(audio.at == MediaTime(value: 21_600, timescale: 48_000))
         #expect(audio.cutTime == frame.cutTime && audio.cutID == frame.cutID)
         // An older sheet must never submit a new review on behalf of the current selection.
-        studio.submit(frame, text: "Wrong target", includeFrame: true, to: nil, through: ClusterStore(client: StudioClient(root)))
+        studio.addReview(frame, text: "Wrong target", includeFrame: true)
         #expect(studio.problem != nil && studio.noteDraft?.id == audio.id)
         #expect(try await repo.read()?.revision == before)
         studio.noteDraft = nil
@@ -424,14 +427,17 @@ extension MediaStudioTests {
             try await wait { !viewer.building && !viewer.seeking }
             studio.reviewHere()
             let draft = try #require(studio.noteDraft)
-            studio.submit(draft, text: "Wait for the signal", includeFrame: false, to: studio.recipient, through: cluster)
-            try await wait { studio.busy == nil }
+            await send(draft, "Wait for the signal", frame: false, studio, cluster)
             #expect(studio.pendingReviews.count == 1 && studio.noteDraft == nil)
             #expect(await client.prompts.isEmpty)
             let saved = try #require(try await MediaRepository(root: root).read()?.project.reviews.first)
             #expect(saved.id == studio.pendingReviews.first?.id)
-            studio.sendExisting(saved)
-            #expect(studio.noteDraft == nil)
+            // Nothing about a queued review can change under the agent.
+            studio.editReview(saved)
+            studio.deleteReview(saved)
+            studio.accept(saved)
+            #expect(studio.noteDraft == nil && studio.project.reviews == [saved])
+            studio.problem = nil
             if scenario == "cancelled" { studio.cancelPendingReviews() }
             if scenario == "changed" { studio.recipient = nil }
             await client.configure(.idle, fail: scenario == "unconfirmed")
@@ -442,12 +448,14 @@ extension MediaStudioTests {
             #expect(studio.pendingReviews.isEmpty)
             if scenario == "unconfirmed" {
                 #expect(studio.problem?.contains("Delivery unconfirmed") == true)
-                #expect(studio.stagedReviews.isEmpty)
             }
+            // An uncertain delivery counts as sent, so it never goes out twice by itself.
+            let received = ["delivered", "unconfirmed"].contains(scenario)
+            #expect(studio.nextReviews.isEmpty == received)
             studio.deliverPending(through: cluster)
             let attempts = await client.prompts
             #expect(attempts.count == (["cancelled", "changed"].contains(scenario) ? 0 : 1))
-            #expect(studio.project.reviews == [saved])
+            #expect(studio.project.reviews.first?.stage == (received ? .sent : .pending))
         }
     }
 
@@ -482,15 +490,9 @@ extension MediaStudioTests {
         #expect(draft.at.seconds == 0.6 && draft.sceneTime?.seconds == 0.2 && draft.cutTime?.seconds == 0.5)
         #expect(draft.shotID == second.id && draft.sceneNumber == "S02")
         #expect(draft.view == .scene && draft.cutID == board.cut.id && viewer.isCut)
-        studio.submit(draft, text: "Wrong target", includeFrame: false, to: nil, through: cluster)
-        #expect(studio.problem != nil && studio.noteDraft?.id == draft.id)
-        #expect(try await repo.read()?.project.reviews.isEmpty == true)
-        studio.submit(draft, text: "Softer light", includeFrame: true, to: studio.recipient, through: cluster)
-        try await wait { studio.busy == nil }
+        await send(draft, "Softer light", frame: true, studio, cluster)
         #expect(studio.problem == nil)
         #expect(viewer.isCut && studio.reviewCues.first?.time.seconds == 0.2)
-        let sent = try #require(await client.prompts.first)
-        #expect(sent.contains("sceneTime") && sent.contains("S02") && sent.contains("cutTime"))
         let note = try #require(try await repo.read()?.project.reviews.first)
         #expect(note.source?.sha256 == take.sha256 && note.frameSHA256 != nil)
         studio.showCut(at: MediaTime(seconds: 0.5))
@@ -517,17 +519,20 @@ extension MediaStudioTests {
         studio.reviewHere()
         let slate = try #require(studio.noteDraft)
         #expect(slate.source == nil && slate.sceneNumber == "s01" && slate.cutTime?.seconds == 0.1)
-        studio.submit(slate, text: "Hold this for a beat", includeFrame: false, to: studio.recipient, through: cluster)
-        try await wait { studio.busy == nil }
+        await send(slate, "Hold this for a beat", frame: false, studio, cluster)
         let saved = try #require(try await repo.read()?.project.reviews.last)
         #expect(saved.source == nil && saved.shotID == first.id && saved.cutID == board.cut.id)
         #expect(await client.prompts.count == 2)
         #expect(studio.reviewCues.first?.time.seconds == 0.1)
+        let sent = try #require(studio.project.reviews.first)
+        #expect(sent.id == note.id)
         studio.showBoard()
         studio.split(second, into: 3)
         #expect(studio.project.shots.map(\.code) == ["s01", "s02a", "s02b", "s02c"])
         #expect(studio.project.shots[2].owns(note))
-        #expect(studio.project.reviews.first == note)
+        #expect(studio.project.reviews.first == sent)
+        // The mark follows the picture into whichever part of the split holds it.
+        #expect(studio.place(of: note)?.exact == true && studio.place(of: note)?.position.seconds == 0.5)
         studio.save()
         try await wait { studio.busy == nil }
         #expect(try await repo.read()?.project.shots[2].versions?.first?.shotID == second.id)
@@ -832,11 +837,9 @@ extension MediaStudioTests {
         let draft = try #require(studio.noteDraft)
         #expect(draft.source?.kind == .audio && draft.at.seconds == 0.3 && draft.cutTime?.seconds == 0.7)
         #expect(draft.frame?.width == 1280 && draft.overlay?.lyric == line && draft.overlay?.effects == [.fadeIn])
-        studio.submit(draft, text: "Hold this word", includeFrame: true, to: studio.recipient, through: cluster)
-        await studio.waitForJob()
+        await send(draft, "Hold this word", frame: true, studio, cluster)
         let saved = try #require(try await repo.read()?.project.reviews.first)
-        let packet = try #require(await client.prompts.first)
-        #expect(packet.contains("composed preview") && packet.contains("Across scenes") && !packet.contains("PRIVATE"))
+        #expect(try #require(await client.prompts.first).contains(saved.id))
         #expect(saved.overlay?.card == "Two" && saved.source?.sha256 != nil && saved.shotID == cue.id)
         let path = try #require(saved.framePath)
         let evidence = try Data(contentsOf: root.appendingPathComponent(path))
@@ -847,18 +850,19 @@ extension MediaStudioTests {
         await studio.waitForJob()
         let card = try #require(studio.noteDraft)
         #expect(card.overlay?.card == "One" && card.source == nil && card.frame?.width == 1280)
-        studio.submit(card, text: "Larger type", includeFrame: true, to: studio.recipient, through: cluster)
-        await studio.waitForJob()
+        await send(card, "Larger type", frame: true, studio, cluster)
         #expect(studio.project.reviews.count == 2 && studio.project.reviews.last?.frameSHA256 != nil)
         studio.move(cue.id, to: 0)
         try await wait { !viewer.seeking && !viewer.building }
         #expect(studio.project.reviews.first == saved && studio.project.cut.id != saved.cutID)
-        #expect(studio.reviewCues.isEmpty)
+        // The mark moves with its scene.
+        let marks = Dictionary(uniqueKeysWithValues: studio.timelineCues.map { ($0.cue.id, $0.cue.time.seconds) })
+        #expect(marks[saved.id] == 0.2 && marks.count == 2)
     }
 }
 
 extension MediaStudioTests {
-    @Test func directorStagesAcrossTabsAndDispatchesOneOrderedPromptAfterTheAgentIsReady() async throws {
+    @Test func reviewsFromBothViewsGoOutTogetherAndLaterOnesWait() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let client = StudioClient(root), cluster = ClusterStore(client: client)
@@ -866,174 +870,241 @@ extension MediaStudioTests {
         await cluster.refresh()
         let row = try #require(cluster.agents.first)
         let repo = MediaRepository(root: root)
-        let first = MediaShot(number: "s01", title: "Opening")
-        let second = MediaShot(number: "s02", title: "Closing")
+        let first = MediaShot(number: "s01", title: "Opening"), second = MediaShot(number: "s02", title: "Closing")
         _ = try await repo.save(MediaProject(shots: [first, second]), replacing: nil)
         let studio = MediaStudio(), workspace = SessionWorkspace()
         defer { studio.playback.reset() }
         studio.open(root, from: row)
         await studio.waitForJob()
-        studio.navigate(to: .scenes, in: workspace)
+        studio.navigate(to: .storyboard, in: workspace)
         try await wait { studio.playback.canInspectCut }
-        #expect(workspace.panel == .scenes && studio.shot?.id == first.id)
+        #expect(workspace.panel == .storyboard && studio.surface == .finalCut)
+        studio.isolateScene(true)
+        try await wait { studio.playback.canInspectCut && studio.surface == .scene }
+        #expect(studio.shot?.id == first.id)
         studio.reviewHere()
         await studio.waitForJob()
-        let scene = try #require(studio.noteDraft)
-        studio.addToBatch(scene, text: "First scene feedback", includeFrame: false)
+        studio.addReview(try #require(studio.noteDraft), text: "First scene feedback", includeFrame: false)
         await studio.waitForJob()
-        #expect(studio.stagedReviews.count == 1 && studio.pendingReviews.isEmpty)
-        #expect(!studio.showsPreviewReviews)
-        workspace.show(.files)
-        studio.navigate(to: .preview, in: workspace)
-        try await wait { studio.playback.canInspectCut }
-        #expect(workspace.panel == .preview && studio.surface == .finalCut)
-        let span = try #require(studio.timeline.spans.last)
-        studio.goTo(span)
+        #expect(studio.nextReviews.count == 1 && studio.pendingReviews.isEmpty)
+        studio.isolateScene(false)
+        try await wait { studio.playback.canInspectCut && studio.surface == .finalCut }
+        studio.choose(try #require(studio.timeline.spans.last))
         try await wait { studio.playback.canInspectCut && studio.activeSpan?.id == second.id }
-        studio.reviewHere()
-        await studio.waitForJob()
-        let cut = try #require(studio.noteDraft)
-        studio.addToBatch(cut, text: "Second scene from the cut", includeFrame: false)
+        // From the thumbnail's menu, without a frame.
+        studio.reviewScene(second)
+        studio.addReview(try #require(studio.noteDraft), text: "Second scene as a whole", includeFrame: false)
         await studio.waitForJob()
         let saved = try #require(try await repo.read()?.project.reviews)
-        #expect(saved.count == 2 && studio.stagedReviews == saved)
-        #expect(saved.map(\.view) == [.scene, .finalCut])
-        #expect(saved.map(\.shotID) == [first.id, second.id])
-        #expect(studio.showsPreviewReviews && studio.surface == .finalCut)
-        studio.focusReview(saved[1])
-        #expect(studio.surface == .finalCut && studio.review?.id == saved[1].id)
-        studio.unstage(saved[1])
-        #expect(studio.stagedReviews == [saved[0]] && studio.project.reviews.count == 2)
-        studio.stage(saved[1])
-        studio.stage(saved[1])
-        #expect(studio.stagedReviews.count == 2)
-        await client.configure(.idle)
-        await cluster.refresh()
-        studio.deliverPending(through: cluster)
-        await studio.waitForJob()
+        #expect(saved.map(\.shotID) == [first.id, second.id] && saved.map(\.wholeScene) == [nil, true])
+        #expect(studio.nextReviews == saved && studio.timelineCues.map(\.sceneID) == [first.id, second.id])
         #expect(await client.prompts.isEmpty)
         studio.dispatchBatch(to: nil, through: cluster)
-        #expect(studio.stagedReviews == saved && studio.pendingReviews.isEmpty)
-        await client.configure(.working)
+        #expect(studio.nextReviews == saved && studio.pendingReviews.isEmpty)
         studio.dispatchBatch(to: studio.recipient, through: cluster)
         await studio.waitForJob()
-        #expect(studio.pendingReviews == saved && studio.stagedReviews.isEmpty)
+        #expect(studio.pendingReviews == saved && studio.nextReviews.isEmpty)
         #expect(await client.prompts.isEmpty)
-        studio.stage(saved[0])
-        #expect(studio.stagedReviews.isEmpty)
-        // The next note must not leak into an already approved batch.
-        try await wait { studio.playback.canInspectCut }
-        studio.reviewHere()
+        // The next note must not leak into the batch that is already waiting.
+        studio.reviewScene(first)
+        studio.addReview(try #require(studio.noteDraft), text: "Separate next task", includeFrame: false)
         await studio.waitForJob()
-        let extra = try #require(studio.noteDraft)
-        studio.addToBatch(extra, text: "Separate next task", includeFrame: false)
-        await studio.waitForJob()
-        #expect(studio.pendingReviews == saved && studio.stagedReviews.count == 1)
-        workspace.show(.files)
+        #expect(studio.pendingReviews == saved && studio.nextReviews.count == 1)
         await client.configure(.idle)
         await cluster.refresh()
         studio.deliverPending(through: cluster)
         studio.deliverPending(through: cluster)
         await studio.waitForJob()
-        #expect(studio.problem == nil && studio.pendingReviews.isEmpty)
-        #expect(studio.stagedReviews.count == 1 && workspace.panel == .files)
+        #expect(studio.problem == nil && studio.pendingReviews.isEmpty && studio.nextReviews.count == 1)
         let messages = await client.prompts
         #expect(messages.count == 1)
-        let packet = try #require(messages.first)
-        let a = try #require(packet.range(of: saved[0].id))
-        let b = try #require(packet.range(of: saved[1].id))
-        #expect(a.lowerBound < b.lowerBound)
-        #expect(packet.contains("First scene feedback") && packet.contains("Second scene from the cut"))
-        #expect(!packet.contains("Separate next task") && packet.contains("storyboard/inbox"))
-        #expect(packet.contains("local/test:p1") && packet.contains("cutTime") && packet.contains("sceneTime"))
+        let text = try #require(messages.first)
+        let a = try #require(text.range(of: saved[0].id)), b = try #require(text.range(of: saved[1].id))
+        let later = try #require(studio.nextReviews.first)
+        #expect(a.lowerBound < b.lowerBound && !text.contains(later.id))
+        #expect(try await repo.read()?.project.reviews.map(\.stage) == [.sent, .sent, .pending])
     }
 
-    @Test func changedReviewEvidenceBlocksTheEntireBatchAndNeverRetries() async throws {
+    @Test func theAgentsEditsArriveByThemselvesAndTheDirectorValidatesOrReturnsThem() async throws {
+        let root = try folder(), support = try folder()
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: support) }
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let repo = MediaRepository(root: root)
+        let first = MediaShot(number: "s01", title: "Opening"), second = MediaShot(number: "s02", title: "Closing")
+        _ = try await repo.save(MediaProject(shots: [first, second]), replacing: nil)
+        let studio = MediaStudio(support: support, autosave: .milliseconds(20))
+        defer { studio.playback.reset() }
+        studio.open(root, from: cluster.agents.first)
+        await studio.waitForJob()
+        studio.showCut()
+        for scene in [first, second] {
+            studio.reviewScene(scene)
+            studio.addReview(try #require(studio.noteDraft), text: "Fix \(scene.code)", includeFrame: false)
+            await studio.waitForJob()
+        }
+        studio.dispatchBatch(to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        let watching = Task { await studio.monitor() }
+        defer { watching.cancel() }
+
+        // The agent edits the file while the director edits another scene.
+        let disk = try #require(try await repo.read())
+        var agent = disk.project
+        agent.shots[0].title = "Opening, warmer"
+        for i in agent.reviews.indices { agent.reviews[i].done = "2026-01-01T00:00:00Z" }
+        var mine = try #require(studio.project.shots.last)
+        mine.title = "Closing, by the director"
+        studio.editShot(mine)
+        _ = try await repo.save(agent, replacing: disk.revision)
+        try await wait { studio.project.shots.first?.title == "Opening, warmer" && !studio.isDirty }
+        #expect(studio.project.shots.last?.title == "Closing, by the director" && studio.diskProblem == nil)
+        #expect(studio.project.reviews.map(\.stage) == [.done, .done])
+        #expect(try await repo.read()?.project.shots.map(\.title) == ["Opening, warmer", "Closing, by the director"])
+
+        studio.focusReview(studio.project.reviews[1])
+        #expect(studio.review?.shotID == second.id)
+        studio.accept(studio.project.reviews[0])
+        studio.reject(studio.project.reviews[1], because: "  ")
+        #expect(studio.project.reviews[1].stage == .done)
+        studio.reject(studio.project.reviews[1], because: "Slower")
+        #expect(studio.project.reviews.map(\.stage) == [.accepted, .pending])
+        #expect(studio.nextReviews.map(\.request) == ["Fix s02\n\nSlower"])
+        await studio.flush()
+
+        // Every version is there, and going back keeps the conversation.
+        let entries = try #require(await studio.history?.entries())
+        #expect(entries.contains { $0.author == .outside })
+        studio.restore(try #require(entries.last))
+        await studio.waitForJob()
+        #expect(studio.project.shots.map(\.title) == ["Opening", "Closing"])
+        #expect(studio.project.reviews.map(\.stage) == [.accepted, .pending] && studio.canUndo)
+
+        // An invalid file never replaces what is on screen.
+        await studio.flush()
+        let shown = studio.project
+        try Data("{ broken".utf8).write(to: root.appendingPathComponent(MediaRepository.path))
+        try await wait { studio.diskProblem != nil }
+        #expect(studio.project == shown)
+        studio.rewriteStoryboard()
+        await studio.waitForJob()
+        #expect(studio.diskProblem == nil)
+        #expect(try await repo.read()?.project == shown)
+    }
+
+    @Test func aNoteOnAStillStaysAtItsMomentWhenTheSceneIsSplit() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let still = MediaTake(path: "plate.png", sha256: String(repeating: "a", count: 64)), card = MediaShot(id: "card", title: "Card", duration: MediaTime(seconds: 8))
+        let shot = MediaShot(id: "still", title: "Still", duration: MediaTime(seconds: 8), takes: [still], selectedID: still.id)
+        func note(_ shot: MediaShot, _ source: MediaTake?) -> MediaReview {
+            let at = MediaTime(seconds: 6)
+            return MediaReview(text: "Here", shotID: shot.id, source: source, time: source == nil ? at : .zero, cutTime: at,
+                               cutID: String(repeating: "b", count: 64), sceneNumber: shot.id, sceneTime: at, view: .scene)
+        }
+        let notes = [note(shot, still), note(card, nil)]
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [shot, card], reviews: notes), replacing: nil)
+        let studio = MediaStudio()
+        studio.open(root)
+        await studio.waitForJob()
+        #expect(notes.map { studio.place(of: $0)?.position.seconds } == [6, 14])
+        for scene in studio.project.shots { studio.split(scene, into: 2) }
+        #expect(studio.project.shots.count == 4)
+        for (i, note) in notes.enumerated() {
+            let place = try #require(studio.place(of: note))
+            #expect(place.exact && place.local.seconds == 2 && place.position.seconds == [6, 14][i])
+            #expect(place.span?.id == studio.project.shots[i * 2 + 1].id)
+        }
+    }
+
+    @Test func aSecondNoteOnTheSameSpotExtendsTheFirst() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shot = MediaShot(number: "s01", title: "Opening")
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [shot]), replacing: nil)
+        let studio = MediaStudio()
+        defer { studio.playback.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        studio.reviewScene(shot)
+        #expect(studio.reviews(matching: try #require(studio.noteDraft)).isEmpty)
+        studio.addReview(try #require(studio.noteDraft), text: "Warmer", includeFrame: false)
+        await studio.waitForJob()
+        studio.reviewScene(shot)
+        let same = studio.reviews(matching: try #require(studio.noteDraft))
+        #expect(same.map(\.text) == ["Warmer"])
+        studio.extend(same[0], with: "And slower")
+        #expect(studio.noteDraft == nil && studio.project.reviews.map(\.text) == ["Warmer\n\nAnd slower"])
+        studio.editReview(studio.project.reviews[0])
+        studio.addReview(try #require(studio.noteDraft), text: "Just warmer", includeFrame: false)
+        #expect(studio.project.reviews.map(\.text) == ["Just warmer"])
+        studio.deleteReview(studio.project.reviews[0])
+        #expect(studio.project.reviews.isEmpty)
+    }
+
+    @Test func onlyTheDirectorsApprovalOfTheseExactTermsPaysForOneRun() async throws {
+        let domain = "test.Approvals.\(UUID().uuidString)"
+        let prefs = try #require(UserDefaults(suiteName: domain))
+        defer { prefs.removePersistentDomain(forName: domain) }
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
         let client = StudioClient(root), cluster = ClusterStore(client: client)
         await cluster.refresh()
-        let shot = MediaShot(number: "s01", title: "Card")
-        let source = root.appendingPathComponent("plate.png")
-        let data = Data("first version".utf8)
-        try data.write(to: source)
-        let original = MediaTake(path: "plate.png", sha256: MediaFiles.hash(data))
-        var project = MediaProject(shots: [shot])
-        let a = MediaReview(text: "First", shotID: shot.id, source: nil, time: .zero,
-                            cutTime: .zero, cutID: project.cut.id, sceneNumber: shot.code, sceneTime: .zero, view: .scene)
-        let b = MediaReview(text: "Second", shotID: shot.id, source: original, time: .zero)
-        project.reviews = [a, b]
-        _ = try await MediaRepository(root: root).save(project, replacing: nil)
-        let studio = MediaStudio()
+        let repo = MediaRepository(root: root)
+        var shot = MediaShot(number: "s01", title: "Rain")
+        shot.generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
+        _ = try await repo.save(MediaProject(shots: [shot]), replacing: nil)
+        let studio = MediaStudio(batchDefaults: prefs)
+        defer { studio.playback.reset() }
         studio.open(root, from: cluster.agents.first)
         await studio.waitForJob()
-        studio.stage(a)
-        studio.stage(b)
-        try Data("changed".utf8).write(to: source, options: .atomic)
+        // Nothing the file says approves anything.
+        #expect(studio.batchCount == 0)
+        studio.approve(shot)
+        #expect(studio.nextScenes.map(\.id) == [shot.id])
+        // The approval survives a restart, but not a different price.
+        let again = MediaStudio(batchDefaults: prefs)
+        again.open(root)
+        await again.waitForJob()
+        #expect(again.nextScenes.count == 1)
+        var dearer = try #require(shot.generation)
+        dearer.estimate = "30 credits"
+        studio.setGeneration(dearer, for: shot.id)
+        #expect(studio.batchCount == 0)
+        studio.approve(shot) // The terms on a stale screen.
+        #expect(studio.batchCount == 0)
+        studio.approve(try #require(studio.shot ?? studio.project.shots.first))
+        #expect(studio.batchCount == 1)
         studio.dispatchBatch(to: studio.recipient, through: cluster)
         await studio.waitForJob()
-        #expect(studio.problem?.contains("Not sent") == true && studio.pendingReviews.isEmpty)
-        #expect(studio.stagedReviews == [a, b])
-        #expect(await client.prompts.isEmpty)
-        try data.write(to: source, options: .atomic)
-        studio.deliverPending(through: cluster)
-        await studio.waitForJob()
-        #expect(await client.prompts.isEmpty)
-        #expect(studio.project.reviews == [a, b])
+        let text = try #require(await client.prompts.first)
+        #expect(text.contains("30 credits") && text.contains("exactly 1 generation"))
+        #expect(studio.approvals.isEmpty && studio.batchCount == 0)
+        #expect(try await repo.read()?.project.shots.first?.generation?.isRunning == true)
+        studio.approve(studio.project.shots[0])
+        #expect(studio.batchCount == 0)
     }
 
-    @Test func largeBatchReferencesEveryReviewByIDAndRejectsDuplicateOrResolvedInput() throws {
-        var notes = (1...9).map { i in
-            MediaReview(text: "\(i) " + String(repeating: "abc", count: 4_000), shotID: "intro", source: nil, time: .zero)
-        }
-        let id = UUID()
-        let packet = try MediaReview.batchPacket(notes, projectID: "demo", batchID: id)
-        #expect(packet.utf8.count <= MediaRecipient.maximumPromptBytes)
-        #expect(packet.contains(id.uuidString) && packet.contains("Ordered review IDs"))
-        for note in notes { #expect(packet.contains(note.id)) }
-        #expect(throws: MediaProblem.self) { try MediaReview.batchPacket([], projectID: "demo", batchID: id) }
-        #expect(throws: MediaProblem.self) { try MediaReview.batchPacket(notes + notes, projectID: "demo", batchID: id) }
-        notes[0].resolved = "today"
-        #expect(throws: MediaProblem.self) { try MediaReview.batchPacket(notes, projectID: "demo", batchID: id) }
-    }
-}
-
-extension MediaStudioTests {
-    @Test func batchSelectionRestoresByCheckoutWithoutRestoringPermissionToSend() async throws {
-        let domain = "test.StagedReviews.\(UUID().uuidString)"
-        let prefs = try #require(UserDefaults(suiteName: domain))
-        defer { prefs.removePersistentDomain(forName: domain) }
-        let root = try folder(), copy = try folder()
-        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: copy) }
-        let shot = MediaShot(number: "s01", title: "Opening")
-        var board = MediaProject(shots: [shot])
-        let reviews = ["Shorten", "Lighten", "Retitle"].map {
-            MediaReview(text: $0, shotID: shot.id, source: nil, time: .zero, cutTime: .zero, cutID: board.cut.id,
-                        sceneNumber: shot.code, sceneTime: .zero, view: .scene)
-        }
-        board.reviews = reviews
-        let repo = MediaRepository(root: root)
-        let revision = try await repo.save(board, replacing: nil)
-        _ = try await MediaRepository(root: copy).save(board, replacing: nil)
-        let studio = MediaStudio(batchDefaults: prefs)
+    @Test func theWheelMovesOneFramePerNotchAndNeverLosesFastOnes() async throws {
+        var pending: CGFloat = 0
+        #expect(WheelSteps.count(delta: -1, precise: false, pending: &pending) == 1)
+        #expect(WheelSteps.count(delta: 0.1, precise: false, pending: &pending) == -1)
+        #expect(WheelSteps.count(delta: -5, precise: true, pending: &pending) == 0)
+        #expect(WheelSteps.count(delta: -5, precise: true, pending: &pending) == 1)
+        #expect(WheelSteps.count(delta: 7, precise: true, pending: &pending) == 0)
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [MediaShot(title: "One")]), replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
         studio.open(root)
         await studio.waitForJob()
-        for index in [2, 0, 1] { studio.stage(reviews[index]) }
-        #expect(studio.stagedReviews.map(\.id) == [reviews[2].id, reviews[0].id, reviews[1].id])
-        let entries = try #require(prefs.persistentDomain(forName: domain))
-        #expect(!String(describing: entries).contains("Shorten"))
-        board.reviews[0].resolved = "today"
-        _ = try await repo.save(board, replacing: revision)
-        let other = MediaStudio(batchDefaults: prefs)
-        other.open(copy)
-        await other.waitForJob()
-        #expect(other.stagedReviews.isEmpty && other.pendingReviews.isEmpty)
-        let restored = MediaStudio(batchDefaults: prefs)
-        restored.open(root)
-        await restored.waitForJob()
-        #expect(restored.stagedReviews == [reviews[2], reviews[1]])
-        #expect(restored.recipient == nil && restored.pendingReviews.isEmpty)
-        restored.resolve(reviews[1])
-        #expect(restored.stagedReviews == [reviews[2]])
+        studio.showCut(at: .zero)
+        try await wait { viewer.canInspectCut }
+        for _ in 0..<12 { viewer.step(frames: 1) }
+        viewer.step(frames: -2)
+        try await wait { !viewer.seeking && viewer.current.cmTime == CMTimeMultiply(MediaPreview.frameDuration, multiplier: 10) }
+        viewer.step(frames: -500)
+        try await wait { !viewer.seeking && viewer.current.value == 0 }
     }
 }

@@ -116,6 +116,7 @@ struct MediaViewer: View {
             .focused($focused)
             .focusEffectDisabled()
             .onTapGesture { focused = true }
+            .onWheel { playback.step(frames: $0) }
             .onKeyPress(.space) { playback.toggle(); return .handled }
             .onKeyPress(.leftArrow) {
                 if let index = playback.stepIndex { playback.goToStep(index - 1, playImmediately: false) } else { step(-1) }
@@ -125,6 +126,8 @@ struct MediaViewer: View {
                 if playback.stepIndex != nil { playback.nextStep() } else { step(1) }
                 return .handled
             }
+            .onKeyPress(.upArrow) { guard !inspecting else { return .ignored }; studio.stepScene(-1); return .handled }
+            .onKeyPress(.downArrow) { guard !inspecting else { return .ignored }; studio.stepScene(1); return .handled }
             .onKeyPress(.pageDown) { guard playback.stepIndex != nil else { return .ignored }; playback.nextStep(); return .handled }
             .onKeyPress(.pageUp) {
                 guard let index = playback.stepIndex else { return .ignored }
@@ -170,14 +173,7 @@ struct MediaViewer: View {
         .help("Space plays, pauses or continues after a hold. Arrow keys move between steps.")
     }
 
-    private func step(_ delta: Int) {
-        if !playback.isCut && playback.a?.kind == .video {
-            if playback.canStep { playback.seek(playback.current, step: delta) }
-        } else if playback.player != nil {
-            let increment = CMTime(value: Int64(delta), timescale: playback.isCut ? MediaPreview.frameDuration.timescale : 10)
-            playback.seek(MediaTime(playback.current.cmTime + increment))
-        }
-    }
+    private func step(_ delta: Int) { playback.step(frames: delta) }
 
     @ViewBuilder private var cut: some View {
         if let player = playback.player { MediaPicture(player: player) }
@@ -373,7 +369,7 @@ struct MediaViewer: View {
             .overlay {
                 ForEach(studio.reviewCues) { cue in
                     Button { studio.focusReview(cue.note) } label: {
-                        RoundedRectangle(cornerRadius: 1.5).fill(Theme.amber)
+                        RoundedRectangle(cornerRadius: 1.5).fill(cue.note.stage.tint.opacity(cue.exact ? 1 : 0.55))
                             .frame(width: 4, height: 12)
                             .frame(width: 11, height: 18).contentShape(Rectangle())
                     }
@@ -385,6 +381,7 @@ struct MediaViewer: View {
             }
         }
         .frame(height: 18)
+        .onWheel { playback.step(frames: $0) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Playhead")
         .accessibilityValue(playback.current.clock)
@@ -451,7 +448,7 @@ struct MediaViewer: View {
             }
             Button("REVIEW") { studio.reviewHere() }
                 .buttonStyle(ConsoleButtonStyle(prominent: true)).fixedSize().disabled(!studio.canReviewPreview && !playback.playing)
-                .help("Add feedback on this moment to the batch (R)")
+                .help("Add a review of this moment (R)")
         } else if playback.a?.isEvidence != true {
             if playback.player != nil {
                 Button("IN") { playback.markIn() }
@@ -523,4 +520,59 @@ private struct MediaTimeEntry: View {
         playback.seek(position)
         dismiss()
     }
+}
+
+/// One wheel notch moves one frame. A trackpad needs a short drag per frame. Horizontal
+/// scrolling stays with whatever scrolls under the pointer.
+private struct WheelReader: NSViewRepresentable {
+    let moved: (Int) -> Void
+
+    final class Coordinator {
+        var moved: (Int) -> Void = { _ in }
+        var monitor: Any?
+        var pending: CGFloat = 0
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(), coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak view, weak coordinator] event in
+            guard let view, let coordinator, let window = view.window, event.window === window, window.attachedSheet == nil,
+                  view.visibleRect.contains(view.convert(event.locationInWindow, from: nil)),
+                  abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return event }
+            // The playhead stops with the fingers.
+            guard event.momentumPhase.isEmpty else { return nil }
+            let steps = WheelSteps.count(delta: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas, pending: &coordinator.pending)
+            if event.phase == .ended || event.phase == .cancelled { coordinator.pending = 0 }
+            if steps != 0 { coordinator.moved(steps) }
+            return nil
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) { context.coordinator.moved = moved }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+        coordinator.monitor = nil
+    }
+}
+
+enum WheelSteps {
+    static let pointsPerFrame: CGFloat = 8
+
+    /// Scrolling down goes forward, like reading.
+    static func count(delta: CGFloat, precise: Bool, pending: inout CGFloat) -> Int {
+        guard precise else { return delta == 0 ? 0 : (delta < 0 ? 1 : -1) * max(1, Int(abs(delta).rounded())) }
+        if pending * delta < 0 { pending = 0 }
+        pending += delta
+        let steps = Int(pending / pointsPerFrame)
+        pending -= CGFloat(steps) * pointsPerFrame
+        return -steps
+    }
+}
+
+extension View {
+    func onWheel(_ moved: @escaping (Int) -> Void) -> some View { background(WheelReader(moved: moved)) }
 }

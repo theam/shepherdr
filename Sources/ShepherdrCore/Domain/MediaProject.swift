@@ -70,6 +70,17 @@ public struct MediaTake: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var name: String { label.isEmpty ? (path as NSString).lastPathComponent : label }
+
+    /// Agents edit this file by hand. A path is enough to describe a take.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? path
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        inPoint = try c.decodeIfPresent(MediaTime.self, forKey: .inPoint) ?? .zero
+        sha256 = try c.decodeIfPresent(String.self, forKey: .sha256)
+        warning = try c.decodeIfPresent(String.self, forKey: .warning)
+    }
 }
 
 public struct MediaShot: Codable, Hashable, Sendable, Identifiable {
@@ -91,6 +102,28 @@ public struct MediaShot: Codable, Hashable, Sendable, Identifiable {
     public var advance: MediaAdvance?
     /// Explicit audience copy for a still or a sound cue. Empty means intentional black.
     public var card: String?
+    public var generation: MediaGeneration?
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        number = try c.decodeIfPresent(String.self, forKey: .number)
+        assets = try c.decodeIfPresent([MediaReference].self, forKey: .assets)
+        versions = try c.decodeIfPresent([MediaSceneVersion].self, forKey: .versions)
+        ancestors = try c.decodeIfPresent([String].self, forKey: .ancestors)
+        splitBase = try c.decodeIfPresent(String.self, forKey: .splitBase)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? number ?? id
+        notes = try c.decodeIfPresent(String.self, forKey: .notes) ?? ""
+        group = try c.decodeIfPresent(String.self, forKey: .group)
+        duration = try c.decode(MediaTime.self, forKey: .duration)
+        takes = try c.decodeIfPresent([MediaTake].self, forKey: .takes) ?? []
+        selectedID = try c.decodeIfPresent(String.self, forKey: .selectedID)
+        effects = try c.decodeIfPresent([MediaEffect].self, forKey: .effects)
+        clipAudio = try c.decodeIfPresent(MediaClipAudio.self, forKey: .clipAudio)
+        advance = try c.decodeIfPresent(MediaAdvance.self, forKey: .advance)
+        card = try c.decodeIfPresent(String.self, forKey: .card)
+        generation = try c.decodeIfPresent(MediaGeneration.self, forKey: .generation)
+    }
 
     public init(id: String = UUID().uuidString, number: String? = nil, title: String, notes: String = "", group: String? = nil,
                 duration: MediaTime = MediaTime(seconds: 4), takes: [MediaTake] = [], selectedID: String? = nil,
@@ -129,7 +162,7 @@ public struct MediaTimeline: Sendable {
         public let end: MediaTime
 
         public func sourceTime(at position: MediaTime) -> MediaTime? {
-            guard let take = shot.selected, position.cmTime >= start.cmTime, position.cmTime < end.cmTime else { return nil }
+            guard let take = shot.picture, position.cmTime >= start.cmTime, position.cmTime < end.cmTime else { return nil }
             if MediaKind.detect(take.path) == .image { return .zero }
             return MediaTime(take.inPoint.cmTime + (position.cmTime - start.cmTime))
         }
@@ -199,7 +232,7 @@ public struct MediaProject: Codable, Equatable, Sendable {
     public var cut: Cut {
         Cut(shots: shots.map {
             Cut.Item(id: $0.id, number: $0.code == $0.id ? nil : $0.code, duration: $0.duration,
-                     take: $0.selected, card: $0.card, effects: $0.effects ?? [], audio: $0.clipAudio ?? .auto)
+                     take: $0.picture, card: $0.card, effects: $0.effects ?? [], audio: $0.clipAudio ?? .auto)
         }, soundtrack: soundtrack, durationPolicy: settings.durationPolicy, lyrics: lyrics,
             lyricPosition: lyrics.isEmpty ? .bottom : settings.lyricPosition)
     }
@@ -283,7 +316,7 @@ public struct MediaProject: Codable, Equatable, Sendable {
             guard (shot.card?.utf8.count ?? 0) <= 2_048,
                   Set(shot.effects ?? []).count == (shot.effects ?? []).count, shot.code.isMediaID, shot.code.trimmingCharacters(in: .whitespacesAndNewlines) == shot.code,
                   numbers.insert(shot.code.lowercased()).inserted,
-                  shot.splitBase?.isMediaID != false, ancestors.allSatisfy(\.isMediaID),
+                  shot.splitBase?.isMediaID != false, ancestors.allSatisfy(\.isMediaID), assets.filter({ $0.role == .concept }).count <= 1,
                   !ancestors.contains(shot.id), Set(ancestors).count == ancestors.count,
                   Set(assets.map(\.id)).count == assets.count, assets.allSatisfy({
                       $0.id.isMediaID && MediaFiles.isRelative($0.path) && $0.sha256?.isDigest != false
@@ -302,6 +335,7 @@ public struct MediaProject: Codable, Equatable, Sendable {
         }
         for note in reviews {
             guard note.id.isMediaID, !note.text.isEmpty, note.text.utf8.count <= 16_384,
+                  (note.comments ?? []).allSatisfy({ !$0.text.isEmpty && $0.text.utf8.count <= 16_384 }),
                   note.source.map({ valid($0) && $0.sha256 != nil }) ??
                     (note.shotID?.isMediaID == true && note.sceneTime == note.time && note.sceneNumber != nil
                         && (note.cutTime != nil || note.versionID != nil) && note.cutID != nil && (note.view == .scene || note.view == .finalCut)
