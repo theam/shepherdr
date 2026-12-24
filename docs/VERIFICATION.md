@@ -1,5 +1,15 @@
 # Verification
 
+## Storyboard queue and prepared scenes (unreleased)
+
+Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media and a simulated agent.
+
+- **The jump to the previous scene.** The player shows the cut at 30 frames per second and rounds down. A review at the start of a scene that begins between two frames showed the last frame of the scene before. With three scenes of 1.01 seconds, a test opened reviews at the start of the second and third: the old code landed one scene early, the new code stays in the scene of the review.
+- **Queue.** Tests cover the order, the arrows, the unfinished comment of a rejection, and that each verdict opens the next review to validate and returns to the queue after the last. They also check that choosing a scene closes the open review and shows the scene.
+- **Preparing a scene.** The simulated agent received one prompt that approves no spending. Its result appeared under **To validate** without an approval, and running it still needed one. `Tests/AgentTools/test.sh` checks that `storyboard prepared` answers only what the director asked for, once.
+- **Layouts.** Rendered the [queue](assets/media-cut.png), an [open review above its scene](assets/media-review.png), a prepared scene and the panel at 560 points off screen.
+- **Not checked by hand:** clicks in the real app, a real agent preparing a scene, and a paid provider.
+
 ## Keys with Shift, Option and Control (unreleased)
 
 Validated on 2026-12-23 on macOS 26.6 with Herdr 0.9.5. Some shortcuts of Claude Code and Codex, such as Control-Return, did nothing in Shepherdr.

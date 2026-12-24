@@ -1017,6 +1017,140 @@ extension MediaStudioTests {
         }
     }
 
+    /// Scenes rarely start on a preview frame. Rounding down used to show the previous scene.
+    @Test func openingAReviewAtTheStartOfASceneStaysInThatScene() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shots = (1...3).map { MediaShot(id: "s0\($0)", title: "Scene \($0)", duration: MediaTime(value: 101, timescale: 100)) }
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: shots), replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        for shot in shots.dropFirst() {
+            studio.reviewScene(shot)
+            studio.addReview(try #require(studio.noteDraft), text: "Fix \(shot.id)", includeFrame: false)
+            await studio.waitForJob()
+        }
+        for isolated in [false, true] {
+            studio.showCut(at: .zero)
+            try await wait { viewer.canInspectCut }
+            if isolated { studio.isolateScene(true) }
+            studio.inspector = .queue
+            for note in studio.project.reviews {
+                studio.focusReview(note)
+                try await wait { viewer.canInspectCut && !viewer.seeking }
+                studio.followPlayhead()
+                #expect(studio.activeSpan?.id == note.shotID && studio.shotID == note.shotID)
+                #expect(studio.review?.id == note.id && studio.inspector == .queue)
+            }
+        }
+        // Choosing a scene shows that scene, not the review that was open.
+        studio.showCut(at: .zero)
+        try await wait { viewer.canInspectCut }
+        studio.focusReview(studio.project.reviews[1])
+        studio.choose(studio.timeline.spans[0])
+        #expect(studio.review == nil && studio.inspector == .scene && studio.shotID == "s01")
+    }
+
+    @Test func theQueuePutsTheDirectorsWorkFirstAndAVerdictOpensTheNextReview() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shots = (1...6).map { MediaShot(id: "s0\($0)", title: "Scene \($0)") }
+        let at = "2026-01-01T00:00:00Z"
+        func note(_ scene: Int, _ edit: (inout MediaReview) -> Void) -> MediaReview {
+            var note = MediaReview(text: "Fix \(scene)", shotID: "s0\(scene)", source: nil, time: .zero, cutTime: .zero,
+                                   cutID: String(repeating: "a", count: 64), sceneNumber: "s0\(scene)", sceneTime: .zero, view: .scene)
+            edit(&note)
+            return note
+        }
+        let notes = [note(6) { $0.sent = at }, note(5) { _ in }, note(4) { $0.done = at }, note(3) { $0.blocked = at },
+                     note(2) { $0.resolved = at }, note(1) { $0.done = at }]
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: shots, reviews: notes), replacing: nil)
+        let studio = MediaStudio()
+        defer { studio.playback.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        #expect(studio.openReviews.map(\.shotID) == ["s01", "s04", "s03", "s05", "s06"])
+        #expect(studio.acceptedReviews.map(\.shotID) == ["s02"] && studio.queueCount == 5)
+        studio.inspector = .queue
+        studio.focusReview(studio.openReviews[0])
+        studio.stepReview(-1)
+        #expect(studio.reviewPosition?.index == 0)
+        studio.stepReview(1)
+        studio.stepReview(1)
+        #expect(studio.review?.shotID == "s03")
+        // From the last one that needs a verdict, back to those skipped before.
+        studio.rejections[try #require(studio.review).id] = "Use the other plate"
+        studio.stepReview(-1)
+        studio.stepReview(1)
+        #expect(studio.rejections[try #require(studio.review).id] == "Use the other plate")
+        studio.reject(try #require(studio.review), because: "Use the other plate")
+        #expect(studio.review?.shotID == "s01" && studio.rejections.isEmpty)
+        studio.accept(try #require(studio.review))
+        #expect(studio.review?.shotID == "s04")
+        studio.accept(try #require(studio.review))
+        #expect(studio.review == nil && studio.inspector == .queue)
+        #expect(studio.openReviews.map(\.shotID) == ["s03", "s05", "s06"])
+    }
+
+    @Test func repliesInTheHistorySayWhatTheyAreAbout() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shot = MediaShot(id: "one", number: "s01", title: "Opening")
+        let note = MediaReview(text: "Warmer", shotID: "one", source: nil, time: .zero, cutTime: .zero, cutID: String(repeating: "a", count: 64),
+                               sceneNumber: "s01", sceneTime: .zero, view: .scene)
+        let project = MediaProject(shots: [shot], reviews: [note])
+        _ = try await MediaRepository(root: root).save(project, replacing: nil)
+        let studio = MediaStudio()
+        studio.open(root)
+        await studio.waitForJob()
+        func reply(_ review: String?, _ scene: String?, _ path: String?) throws -> MediaPresentation {
+            let fields = ["projectID": project.id, "reviewID": review, "shotID": scene, "message": "Done", "path": path].compactMapValues { $0 }
+            return try JSONDecoder().decode(MediaPresentation.self, from: JSONEncoder().encode(fields))
+        }
+        #expect(studio.title(of: try reply(note.id, nil, "renders/warm_v2.mp4")) == "s01 · warm_v2.mp4")
+        #expect(studio.title(of: try reply(note.id, nil, nil)) == "s01 · Reply to “Warmer”")
+        #expect(studio.title(of: try reply(nil, "one", nil)) == "s01 · Note from the agent")
+    }
+
+    @Test func theAgentPreparesASceneWithoutLeaveToSpend() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let repo = MediaRepository(root: root)
+        _ = try await repo.save(MediaProject(shots: [MediaShot(id: "one", number: "s01", title: "Rain")]), replacing: nil)
+        let studio = MediaStudio(autosave: nil)
+        defer { studio.playback.reset() }
+        studio.open(root, from: cluster.agents.first)
+        await studio.waitForJob()
+        studio.prepare("one", with: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        let text = try #require(await client.prompts.first)
+        #expect(text.contains("Prepare 1 scene ") && text.contains("Do not spend credits") && !text.contains("approved in Shepherdr exactly"))
+        #expect(studio.isPreparing(studio.project.shots[0]) && studio.scenes(in: .agent).map(\.id) == ["one"])
+        studio.prepare("one", with: studio.recipient, through: cluster)
+        #expect(await client.prompts.count == 1)
+
+        let disk = try #require(try await repo.read())
+        var agent = disk.project
+        agent.shots[0].generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Slow push in", estimate: "3 credits")
+        agent.shots[0].preparation?.done = "2026-01-01T00:00:00Z"
+        agent.shots[0].preparation?.message = "Ready"
+        _ = try await repo.save(agent, replacing: disk.revision)
+        await studio.follow()
+        let ready = try #require(studio.project.shots.first)
+        // Ready to look at, and still nobody approved it.
+        #expect(studio.scenes(in: .validate).map(\.id) == ["one"] && !studio.isApproved(ready) && studio.batchCount == 0)
+        studio.approve(ready)
+        #expect(studio.scenes(in: .send).map(\.id) == ["one"] && studio.scenes(in: .validate).isEmpty)
+        studio.dispatchBatch(to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        #expect(studio.project.shots[0].preparation == nil && studio.project.shots[0].generation?.isRunning == true)
+        #expect(studio.scenes(in: .agent).map(\.id) == ["one"])
+    }
+
     @Test func aSecondNoteOnTheSameSpotExtendsTheFirst() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }

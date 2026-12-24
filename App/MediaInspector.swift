@@ -29,14 +29,23 @@ extension MediaReview.Stage {
         case .accepted: "checkmark.circle.fill"
         }
     }
-    /// What needs the director comes first.
-    var order: Int {
+}
+
+extension MediaStudio.Lane {
+    var label: String {
         switch self {
-        case .done: 0
-        case .blocked: 1
-        case .pending: 2
-        case .sent: 3
-        case .accepted: 4
+        case .validate: "TO VALIDATE"
+        case .blocked: "BLOCKED"
+        case .send: "TO SEND"
+        case .agent: "WITH THE AGENT"
+        }
+    }
+    var tint: Color {
+        switch self {
+        case .validate: Theme.phosphor
+        case .blocked: Theme.red
+        case .send: Theme.amber
+        case .agent: Theme.lilac
         }
     }
 }
@@ -56,10 +65,8 @@ struct MediaReviewMark: View {
 struct MediaInspector: View {
     let model: AppModel
     @Bindable var studio: MediaStudio
-    @ViewState private var rejecting = false
-    @ViewState private var comment = ""
     @ViewState private var deleting = false
-    @ViewState private var showsAccepted = false
+    @ViewState private var showsClosed = false
     @ViewState private var showsTakes = true
     @ViewState private var showsFiles = true
     @ViewState private var showsHistory = false
@@ -73,18 +80,21 @@ struct MediaInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Inspector", selection: $studio.inspector) {
-                    Text(currentShot?.code ?? "Here").tag(MediaStudio.Inspector.scene)
-                    Text("All · \(openCount)").tag(MediaStudio.Inspector.reviews)
+                Picker("Inspector", selection: Binding(get: { studio.inspector }, set: { studio.inspector = $0; studio.listReviews() })) {
+                    Text(currentShot.map { "Scene \($0.code)" } ?? "Scene").tag(MediaStudio.Inspector.scene)
+                    Text("Queue · \(studio.queueCount)").tag(MediaStudio.Inspector.queue)
                 }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
-                    .onChange(of: studio.inspector) { studio.listReviews() }
                 MediaIcon("xmark", "Hide details") { studio.showsInspector = false }
             }.padding(.horizontal, 12).padding(.vertical, 7)
             ScrollView {
                 VStack(alignment: .leading, spacing: 13) {
-                    if studio.review != nil || studio.proposal != nil { detailPanel }
-                    else if studio.inspector == .reviews { allReviews }
-                    else { scenePanel }
+                    let open = studio.review != nil || studio.proposal != nil
+                    if open { detailPanel }
+                    // An open review never hides the scene it belongs to.
+                    if studio.inspector == .scene {
+                        if open { Divider() }
+                        scenePanel
+                    } else if !open { queuePanel }
                 }
                 .font(Theme.mono(11)).foregroundStyle(Theme.text)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -93,10 +103,7 @@ struct MediaInspector: View {
         }
         .background(Theme.panel)
         .disabled(studio.busy != nil)
-        .onChange(of: studio.reviewID) { rejecting = false; comment = "" }
     }
-
-    private var openCount: Int { studio.project.reviews.filter { $0.stage != .accepted }.count }
 
     // MARK: Scene
 
@@ -109,6 +116,9 @@ struct MediaInspector: View {
             section("PICTURES AND FILES · \(shot.assets?.count ?? 0)", isOn: $showsFiles) { files(shot) }
             section("TAKES · \(shot.takes.count)", isOn: $showsTakes) { takes(shot) }
             section("PREVIOUS EDITS · \(shot.versions?.count ?? 0)", isOn: $showsHistory) { history(shot) }
+            closed(studio.acceptedReviews.filter(shot.owns), proposals.filter { item in
+                item.shotID == shot.id || studio.project.reviews.contains { $0.id == item.reviewID && shot.owns($0) }
+            })
         } else if playback.a == nil {
             if studio.hasMusicHere {
                 heading("AUDIO ONLY")
@@ -360,16 +370,14 @@ struct MediaInspector: View {
 
     // MARK: Reviews
 
-    private func sorted(_ notes: [MediaReview]) -> [MediaReview] {
-        notes.enumerated().sorted { ($0.element.stage.order, $0.offset) < ($1.element.stage.order, $1.offset) }.map(\.element)
-    }
+    private var proposals: [MediaPresentation] { studio.inbox?.proposals ?? [] }
 
     private func sceneReviews(_ shot: MediaShot) -> some View {
-        let notes = sorted(studio.project.reviews.filter { shot.owns($0) && $0.stage != .accepted })
+        let notes = studio.openReviews.filter { shot.owns($0) && $0.id != studio.reviewID }
         return VStack(alignment: .leading, spacing: 9) {
             Divider()
             HStack {
-                heading("REVIEWS · \(notes.count)")
+                heading("\(studio.review == nil ? "REVIEWS" : "OTHER REVIEWS") · \(notes.count)")
                 Spacer()
                 MediaIcon("plus.bubble", "Review the whole scene", tint: Theme.cyan) { studio.reviewScene(shot) }
             }
@@ -378,28 +386,69 @@ struct MediaInspector: View {
         }
     }
 
-    @ViewBuilder private var allReviews: some View {
-        let notes = studio.project.reviews
-        let open = sorted(notes.filter { $0.stage != .accepted }), accepted = notes.filter { $0.stage == .accepted }
-        let loose = (studio.inbox?.proposals ?? [])
-        if open.isEmpty && loose.isEmpty { detail("Nothing open. Press R on a paused frame to ask for a change.") }
-        ForEach(loose) { item in
-            Button { studio.present(item) } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("PROPOSAL").font(Theme.mono(9.5, .bold)).foregroundStyle(Theme.amber)
-                    Text(item.message).lineLimit(3).multilineTextAlignment(.leading)
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.buttonStyle(.plain)
-        }
-        ForEach([MediaReview.Stage.done, .blocked, .pending, .sent], id: \.self) { stage in
-            let group = open.filter { $0.stage == stage }
-            if !group.isEmpty {
-                Text("\(stage.label.uppercased()) · \(group.count)").font(Theme.mono(9.5, .bold)).foregroundStyle(stage.tint)
-                ForEach(group) { row($0) }
+    @ViewBuilder private var queuePanel: some View {
+        let reviews = studio.openReviews
+        if studio.queueCount == 0 { detail("Nothing pending. Press R on a paused frame to ask for a change.") }
+        ForEach(MediaStudio.Lane.allCases, id: \.self) { lane in
+            let notes = reviews.filter { studio.lane(of: $0) == lane }, scenes = studio.scenes(in: lane)
+            if !notes.isEmpty || !scenes.isEmpty {
+                Text("\(lane.label) · \(notes.count + scenes.count)").font(Theme.mono(9.5, .bold)).foregroundStyle(lane.tint)
+                ForEach(notes) { row($0) }
+                ForEach(scenes) { row($0, in: lane) }
             }
         }
-        if !accepted.isEmpty {
-            section("ACCEPTED · \(accepted.count)", isOn: $showsAccepted) { ForEach(accepted.reversed()) { row($0) } }
+        closed(studio.acceptedReviews, proposals)
+    }
+
+    /// What is over stays out of the way, folded at the bottom.
+    @ViewBuilder private func closed(_ accepted: [MediaReview], _ replies: [MediaPresentation]) -> some View {
+        if !accepted.isEmpty || !replies.isEmpty {
+            section("HISTORY · \(accepted.count + replies.count)", isOn: $showsClosed) {
+                ForEach(accepted) { row($0) }
+                ForEach(replies) { item in
+                    Button { studio.present(item) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(studio.title(of: item)).foregroundStyle(Theme.cyan).lineLimit(1).truncationMode(.middle)
+                            Text(item.message).lineLimit(2).multilineTextAlignment(.leading)
+                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(item.path ?? item.message)
+                }
+            }
+        }
+    }
+
+    private func day(_ date: String?) -> String {
+        guard let date, let value = try? Date(date, strategy: .iso8601) else { return "" }
+        return " " + value.formatted(.dateTime.day().month(.abbreviated))
+    }
+
+    /// A scene in the queue because of its generation.
+    private func row(_ shot: MediaShot, in lane: MediaStudio.Lane) -> some View {
+        let state = switch lane {
+        case .validate: "Prepared · check and approve"
+        case .blocked: "Couldn’t prepare it"
+        case .send: "Approved to generate"
+        case .agent: studio.isPreparing(shot) ? "Preparing the generation" : "Generating"
+        }
+        return Button {
+            if let span = studio.timeline.spans.first(where: { $0.id == shot.id }) { studio.choose(span) }
+        } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "wand.and.stars").foregroundStyle(lane.tint).frame(width: 14)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(shot.preparation?.problem ?? shot.title).lineLimit(3).multilineTextAlignment(.leading)
+                    HStack(spacing: 5) {
+                        Text(shot.code).foregroundStyle(Theme.cyan)
+                        Text(state).foregroundStyle(lane.tint)
+                    }.font(Theme.mono(9.5)).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help("Open the scene to see its generation")
+        .contextMenu {
+            if lane == .validate || lane == .blocked { Button("Remove from Queue") { studio.dismissPreparation(of: shot.id) } }
+            if lane == .send { Button("Withdraw Approval") { studio.revoke(shot) } }
         }
     }
 
@@ -411,7 +460,8 @@ struct MediaInspector: View {
                     Text(note.comments?.last?.text ?? note.text).lineLimit(3).multilineTextAlignment(.leading)
                     HStack(spacing: 5) {
                         Text(location(note)).foregroundStyle(Theme.cyan)
-                        Text(studio.isQueued(note) ? "Queued" : note.stage.label).foregroundStyle(note.stage.tint)
+                        Text(studio.isQueued(note) ? "Queued" : note.stage == .accepted ? "Accepted\(day(note.resolved))" : note.stage.label)
+                            .foregroundStyle(note.stage.tint)
                     }.font(Theme.mono(9.5)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -433,10 +483,19 @@ struct MediaInspector: View {
     }
 
     @ViewBuilder private var detailPanel: some View {
-        Button { studio.listReviews() } label: { Label("All reviews here", systemImage: "chevron.left") }
-            .buttonStyle(.plain).foregroundStyle(Theme.cyan)
+        HStack(spacing: 4) {
+            Button { studio.listReviews() } label: {
+                Label(studio.inspector == .queue ? "Queue" : "Close", systemImage: studio.inspector == .queue ? "chevron.left" : "xmark")
+            }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+            Spacer()
+            if let (index, list) = studio.reviewPosition {
+                MediaIcon("chevron.up", "Previous review", tint: Theme.cyan) { studio.stepReview(-1) }.disabled(index == 0)
+                Text("\(index + 1) of \(list.count)").foregroundStyle(Theme.dim).fixedSize()
+                MediaIcon("chevron.down", "Next review", tint: Theme.cyan) { studio.stepReview(1) }.disabled(index + 1 == list.count)
+            }
+        }
         if let item = studio.proposal {
-            heading("PROPOSAL")
+            Text(studio.title(of: item)).font(Theme.mono(11, .semibold)).foregroundStyle(Theme.cyan).fixedSize(horizontal: false, vertical: true)
             Text(item.message).textSelection(.enabled)
             if let note = studio.review, note.id == item.reviewID, !note.replies.contains(item) {
                 Button("SAVE REPLY") { studio.linkReply(item) }.buttonStyle(ConsoleButtonStyle())
@@ -503,21 +562,22 @@ struct MediaInspector: View {
     }
 
     @ViewBuilder private func verdict(_ note: MediaReview) -> some View {
-        if rejecting {
-            TextField("What is still missing?", text: $comment, axis: .vertical).lineLimit(2...6).textFieldStyle(.plain)
+        if let comment = studio.rejections[note.id] {
+            TextField("What is still missing?", text: Binding(get: { studio.rejections[note.id] ?? "" }, set: { studio.rejections[note.id] = $0 }), axis: .vertical)
+                .lineLimit(2...6).textFieldStyle(.plain)
                 .padding(8).background(Theme.background, in: RoundedRectangle(cornerRadius: 4))
             HStack {
-                Button("RETURN TO AGENT") { studio.reject(note, because: comment); rejecting = false; comment = "" }
+                Button("RETURN TO AGENT") { studio.reject(note, because: comment) }
                     .buttonStyle(ConsoleButtonStyle(tint: Theme.amber, prominent: true))
                     .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Button("Cancel") { rejecting = false }.buttonStyle(.plain).foregroundStyle(Theme.dim)
+                Button("Cancel") { studio.rejections[note.id] = nil }.buttonStyle(.plain).foregroundStyle(Theme.dim)
             }
-            detail("Goes out with the next batch.")
+            detail("Goes out with the next batch. Then the next review opens.")
         } else {
             HStack {
                 Button("ACCEPT") { studio.accept(note) }.buttonStyle(ConsoleButtonStyle(prominent: true))
-                Button("REJECT…") { rejecting = true }.buttonStyle(ConsoleButtonStyle(tint: Theme.amber))
-            }
+                Button("REJECT…") { studio.rejections[note.id] = "" }.buttonStyle(ConsoleButtonStyle(tint: Theme.amber))
+            }.help("The next review to validate opens after your verdict")
         }
     }
 

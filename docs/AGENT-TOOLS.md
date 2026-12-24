@@ -222,6 +222,7 @@ When the director chooses **Send**, one Herdr prompt goes to the active local ag
 | `storyboard take SCENE PATH [--label TEXT]` | Adds a take and puts it in the cut. |
 | `storyboard asset SCENE PATH --role ROLE` | Links a `concept`, `frame`, `reference` or `source`. A new concept keeps the old one as a reference. |
 | `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt` and `--estimate`. |
+| `storyboard prepared SCENE --message TEXT` | Reports that a scene the director asked to prepare is ready to approve. `--failed TEXT` says why it isn’t. |
 | `storyboard generated SCENE PATH` | Puts the result of an approved run in the cut. `--failed TEXT` reports why there is none. |
 | `storyboard providers` | Saves the generation tools of the session, read as JSON from standard input. |
 

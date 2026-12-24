@@ -103,6 +103,7 @@ public struct MediaShot: Codable, Hashable, Sendable, Identifiable {
     /// Explicit audience copy for a still or a sound cue. Empty means intentional black.
     public var card: String?
     public var generation: MediaGeneration?
+    public var preparation: MediaPreparation?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -123,6 +124,7 @@ public struct MediaShot: Codable, Hashable, Sendable, Identifiable {
         advance = try c.decodeIfPresent(MediaAdvance.self, forKey: .advance)
         card = try c.decodeIfPresent(String.self, forKey: .card)
         generation = try c.decodeIfPresent(MediaGeneration.self, forKey: .generation)
+        preparation = try c.decodeIfPresent(MediaPreparation.self, forKey: .preparation)
     }
 
     public init(id: String = UUID().uuidString, number: String? = nil, title: String, notes: String = "", group: String? = nil,

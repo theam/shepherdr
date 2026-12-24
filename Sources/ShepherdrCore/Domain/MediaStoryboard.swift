@@ -91,6 +91,18 @@ public struct MediaGeneration: Codable, Hashable, Sendable {
     public var isRunning: Bool { sent != nil && done == nil && problem == nil }
 }
 
+/// The director asked the agent to get a scene ready to generate: its prompt, pictures, model
+/// and price. It never covers the run itself, which still needs an approval.
+public struct MediaPreparation: Codable, Hashable, Sendable {
+    public var sent: String?
+    public var done: String?
+    public var message: String?
+    public var problem: String?
+
+    public init(sent: String? = nil) { self.sent = sent }
+    public var isRunning: Bool { sent != nil && done == nil && problem == nil }
+}
+
 /// What the agent reports it can use, in storyboard/providers.json. Only the agent knows
 /// which tools its session has.
 public struct MediaProviders: Codable, Hashable, Sendable {
@@ -306,6 +318,7 @@ extension MediaProject {
             part.ancestors = lineage
             part.splitBase = base
             part.versions = history
+            part.preparation = nil
             part.duration = MediaTime(stop.cmTime - start)
             if start > .zero { part.effects?.removeAll { $0 == .fadeIn } }
             if stop.cmTime < parent.duration.cmTime {

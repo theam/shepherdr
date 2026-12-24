@@ -98,7 +98,7 @@ done_test() { passed=$((passed + 1)); }
 setup version
 run version
 expect_status 0
-expect_output "shepherdr 13 (protocol 1)"
+expect_output "shepherdr 14 (protocol 1)"
 run help
 expect_output "shepherdr spawn [options]"
 expect_output "shepherdr storyboard new [--title NAME]"
@@ -117,6 +117,7 @@ run skill shepherdr-storyboard-review
 expect_status 0
 expect_output "name: shepherdr-storyboard-review"
 expect_output "storyboard done ID"
+expect_output "storyboard prepared s03"
 run skill ../not-a-skill
 expect_status 2
 run frobnicate
@@ -283,6 +284,30 @@ assert a["done"] and a["replies"][0]["message"] == "Más cálido" and len(a["rep
 assert b["blocked"] and "done" not in b
 tools = json.load(open(sys.argv[1] + "/storyboard/providers.json"))
 assert tools["providers"] == [{"name": "Acme", "models": [{"id": "v2", "estimate": "3 credits"}]}]
+PY
+    # A preparation is reported once, and only when the director asked for it.
+    run_outside storyboard prepared s02 --message 'Ready'
+    [ "$status" -ne 0 ] || problem "reported a preparation nobody asked for"
+    python3 -I -S -B - "$board" <<'PY'
+import json, sys
+board = json.load(open(sys.argv[1]))
+for scene in board["scenes"]:
+    scene["preparation"] = {"sent": "2026-01-01T00:00:00Z"}
+json.dump(board, open(sys.argv[1], "w"))
+PY
+    run_outside storyboard prepared s01 --message 'Ready'
+    [ "$status" -ne 0 ] || problem "reported a scene without a prompt as ready"
+    run_outside storyboard prepared s01 --failed 'No picture of the character'
+    expect_status 0
+    run_outside storyboard prepared s02 --message 'Prompt and first frame'
+    expect_status 0
+    run_outside storyboard prepared s02 --message 'Again'
+    [ "$status" -ne 0 ] || problem "reported the same preparation twice"
+    python3 -I -S -B - "$board" <<'PY' || problem "unexpected preparations"
+import json, sys
+one, two = (s["preparation"] for s in json.load(open(sys.argv[1]))["scenes"])
+assert one["problem"] == "No picture of the character" and "done" not in one
+assert two["done"] and two["message"] == "Prompt and first frame"
 PY
     # A batch that was sent can be reported once.
     python3 -I -S -B - "$board" <<'PY'

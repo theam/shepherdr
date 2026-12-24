@@ -85,6 +85,7 @@
         "selectedID": { "$ref": "#/$defs/id" },
         "assets": { "type": "array", "items": { "$ref": "#/$defs/asset" }, "contains": { "required": ["role"], "properties": { "role": { "const": "concept" } } }, "minContains": 0, "maxContains": 1 },
         "generation": { "$ref": "#/$defs/generation" },
+        "preparation": { "$ref": "#/$defs/preparation" },
         "ancestors": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
         "splitBase": { "$ref": "#/$defs/id" },
         "versions": {
@@ -113,6 +114,16 @@
         "sent": { "type": "string", "description": "When the approved run went to the agent. ISO 8601." },
         "done": { "type": "string", "description": "When the agent put the result in the scene." },
         "problem": { "type": "string", "description": "Why the run failed." }
+      }
+    },
+    "preparation": {
+      "type": "object",
+      "description": "The director asked the agent to get the scene ready to generate. It never approves the run.",
+      "properties": {
+        "sent": { "type": "string", "description": "When the request went to the agent. ISO 8601." },
+        "done": { "type": "string", "description": "When the agent left the prompt, pictures, model and price ready." },
+        "message": { "type": "string", "description": "What the agent prepared." },
+        "problem": { "type": "string", "description": "Why it couldn't." }
       }
     },
     "position": { "enum": ["bottom", "center", "top"] },
