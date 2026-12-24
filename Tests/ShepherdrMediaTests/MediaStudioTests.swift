@@ -285,6 +285,11 @@ extension MediaStudioTests {
         try await settled()
         #expect(studio.comparison?.a.label == "s01 · one.mp4" && studio.comparison?.b.label == "s02 · two.mp4")
         #expect(times() == [44, 9] && !viewer.linked && studio.shotID == "one")
+        // A shows s01, so its review can't borrow the moment of s02 this started from.
+        studio.composeNote()
+        #expect(studio.noteDraft?.shotID == "one" && studio.noteDraft?.sceneNumber == "s01")
+        #expect(studio.noteDraft?.cutTime == nil && studio.noteDraft?.sceneTime == nil)
+        studio.noteDraft = nil
         studio.arrange(.starts)
         try await settled()
         #expect(times() == [15, 9] && viewer.linked)
@@ -292,7 +297,7 @@ extension MediaStudioTests {
         try await settled()
         #expect(times() == [9, 15] && studio.comparison?.a.sceneID == "two" && studio.shotID == "two")
         #expect(studio.canReturnToEdit)
-        studio.returnToEdit()
+        studio.backToCut()
         try await wait { viewer.canInspectCut }
         #expect(viewer.current.cmTime == CMTime(value: 3, timescale: 2) && studio.comparison == nil)
         // A card has no picture. Nothing opens and it says why.
@@ -305,10 +310,20 @@ extension MediaStudioTests {
         studio.compare(with: .init(take: other, in: shots[0]))
         try await settled()
         #expect(times() == [27, 18] && viewer.linked && studio.comparison?.isScenePair == false)
+        // Here A is the same moment that was on screen in the cut.
+        studio.composeNote()
+        #expect(studio.noteDraft?.sceneNumber == "s01" && studio.noteDraft?.cutTime?.cmTime == CMTime(value: 2, timescale: 5))
+        studio.noteDraft = nil
         // A loose file shares the clock of A.
         studio.compare(file: "two.mp4")
         try await settled()
         #expect(times() == [27, 27] && studio.comparison?.b.sceneID == nil && studio.canReturnToEdit)
+        // Swapped, A is that file at the same time of its own clock, not the scene.
+        studio.swapSides()
+        try await settled()
+        studio.composeNote()
+        #expect(studio.noteDraft?.source?.take.path == "two.mp4" && studio.noteDraft?.cutTime == nil && studio.canReturnToEdit)
+        studio.noteDraft = nil
     }
 
     @Test func marksWaitForAPausedDecodedSampleAndSurviveReopen() async throws {

@@ -174,7 +174,7 @@ struct MediaInspector: View {
                 if version.take?.sha256 == nil && version.take != nil { detail("Unpinned · shows the file currently at this path") }
             }
             if studio.surface == .source || studio.previous != nil {
-                Button("BACK TO CUT") { studio.showCut() }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
+                Button("BACK TO CUT") { studio.backToCut() }.buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true))
             }
         }
     }
