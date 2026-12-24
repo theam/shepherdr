@@ -220,20 +220,23 @@ public struct MediaBatch: Sendable {
     public let id: UUID
     public let reviews: [MediaReview]
     public let generations: [MediaShot]
+    /// Scenes to get ready for a generation, without running it.
+    public let preparations: [MediaShot]
 
-    public init(id: UUID = UUID(), reviews: [MediaReview], generations: [MediaShot] = []) {
+    public init(id: UUID = UUID(), reviews: [MediaReview], generations: [MediaShot] = [], preparations: [MediaShot] = []) {
+        self.preparations = preparations
         self.id = id
         self.reviews = reviews
         self.generations = generations
     }
 
     private struct Generation: Encodable {
-        let sceneID, scene, provider: String
-        let model, prompt, estimate: String?
+        let sceneID, scene: String
+        let provider, model, prompt, estimate: String?
     }
 
     public func prompt(projectID: String) throws -> String {
-        guard !reviews.isEmpty || !generations.isEmpty, Set(reviews.map(\.id)).count == reviews.count,
+        guard !reviews.isEmpty || !generations.isEmpty || !preparations.isEmpty, Set(reviews.map(\.id)).count == reviews.count,
               reviews.allSatisfy({ $0.resolved == nil }), generations.allSatisfy({ $0.generation != nil }) else {
             throw MediaProblem("Choose one or more distinct, open reviews or approved scenes for this batch.")
         }
@@ -244,6 +247,16 @@ public struct MediaBatch: Sendable {
             parts.append("""
             \(reviews.count) \(reviews.count == 1 ? "review" : "reviews") to resolve. IDs: \(try MediaReview.promptJSON(reviews.map(\.id)))
             Read them with `~/.shepherdr/bin/shepherdr storyboard reviews ID…`. Edit \(MediaRepository.path) freely to apply each result: Shepherdr keeps every previous version. Then run `shepherdr storyboard done ID --message "what changed"`, or `blocked ID --message "why"`. The director accepts or returns each one, so never set "resolved". Without that command, read the records in \(MediaRepository.path) by ID, set "done" or "blocked" to an ISO 8601 date and append {"projectID","reviewID","message"} to its "replies". Keep originals and write results to new files.
+            """)
+        }
+        if !preparations.isEmpty {
+            let items = preparations.map { shot in
+                Generation(sceneID: shot.id, scene: shot.code, provider: shot.generation?.provider, model: shot.generation?.model,
+                           prompt: shot.generation?.prompt, estimate: nil)
+            }
+            parts.append("""
+            Prepare \(items.count) \(items.count == 1 ? "scene" : "scenes") for a video generation, without generating the clip: \(try MediaReview.promptJSON(items))
+            Follow "Prepare a generation" in the skill. Keep the provider and model when the director chose them, and take their prompt as the brief. Write the final prompt, link the concept, frames and references it needs with `~/.shepherdr/bin/shepherdr storyboard asset`, and save the prompt, model and price with `storyboard method`. Make missing pictures only with tools that cost nothing. Finish with `storyboard prepared SCENE_ID --message "what is ready"`, or `--failed "why"`. Without that command, set "done" to an ISO 8601 date, or "problem" to the reason, in the scene's "preparation" in \(MediaRepository.path). The director checks it and approves the run in Shepherdr.
             """)
         }
         if generations.isEmpty {

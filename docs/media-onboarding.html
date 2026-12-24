@@ -256,7 +256,7 @@ dialog img { display:block; max-width:none }
       <figcaption>El agente recibe un único mensaje y lee los detalles en el proyecto. Puede trabajar mientras tú sigues revisando.</figcaption>
     </figure>
     <h3 style="margin-top:22px">Valida cada resultado</h3>
-    <p>El agente edita el storyboard y verás los cambios según llegan. Cuando termina una revisión, pasa a <samp>To validate</samp>. <samp>Accept</samp> la cierra. <samp>Reject…</samp> te pregunta qué falta y la incluye en el siguiente envío con tu comentario.</p>
+    <p>El agente edita el storyboard y verás los cambios según llegan. Cuando termina una revisión, pasa a <samp>To validate</samp>. <samp>Accept</samp> la cierra. <samp>Reject…</samp> te pregunta qué falta y la incluye en el siguiente envío con tu comentario. Después se abre la siguiente por validar. <samp>Queue</samp> reúne todo lo pendiente.</p>
     <figure class="shot">
       <img src="assets/media-review.png" alt="Revisión de Orbit por validar, con la respuesta del agente" width="1180" height="800">
       <figcaption>Show Original recupera la imagen que comentaste para comparar.</figcaption>
@@ -273,7 +273,7 @@ dialog img { display:block; max-width:none }
     </details>
     <details>
       <summary>Cómo generar una escena</summary>
-      <p>En <samp>Generate</samp>, la flecha pide al agente los proveedores conectados, sus modelos y sus precios, sin gastar nada. Elige uno, o Blender, y escribe el prompt. <samp>Approve One Run…</samp> autoriza un solo intento de esa escena, que saldrá con el siguiente envío. Si cambian el modelo, el prompt, el precio, la duración o los archivos, te lo vuelve a pedir.</p>
+      <p>En <samp>Generate</samp>, la flecha pide al agente los proveedores conectados, sus modelos y sus precios, sin gastar nada. Elige uno, o Blender, y escribe el prompt. O pulsa <samp>Ask Agent to Prepare</samp> para que el agente lo escriba, reúna las imágenes de referencia y proponga modelo y precio, sin gastar. <samp>Approve One Run…</samp> autoriza un solo intento de esa escena, que saldrá con el siguiente envío. Si cambian el modelo, el prompt, el precio, la duración o los archivos, te lo vuelve a pedir.</p>
     </details>
     <details>
       <summary>Cómo pedir una propuesta de audio o vídeo</summary>
@@ -302,7 +302,7 @@ dialog img { display:block; max-width:none }
       <h2>Compara una corrección antes de aceptarla</h2>
       <p>Orbit es el proyecto ficticio de las capturas. Puedes seguir estos pasos en tu proyecto cuando el agente te proponga una toma alternativa.</p>
       <ol class="steps">
-        <li><p><strong>1.</strong> En tu sesión, abre <samp>Storyboard</samp> en la barra derecha. Pulsa <samp>All</samp> en los detalles y elige una revisión en <samp>To validate</samp>.</p></li>
+        <li><p><strong>1.</strong> En tu sesión, abre <samp>Storyboard</samp> en la barra derecha. Pulsa <samp>Queue</samp> en el panel derecho y elige una revisión en <samp>To validate</samp>.</p></li>
         <li><p><strong>2.</strong> Si el agente adjuntó un archivo, pulsa <samp>COMPARE FILE</samp> para verlo junto a la toma actual.</p></li>
         <li><p><strong>3.</strong> Si prefieres la alternativa, pulsa <samp>USE B IN CUT</samp>. Después acepta la revisión o recházala con un comentario.</p></li>
       </ol>

@@ -424,6 +424,29 @@ def set_method(args):
     print("Proposed for " + update(edit) + ". Only the director can approve the run, in Shepherdr.")
 
 
+def prepared(args):
+    if (args.message is None) == (args.failed is None):
+        raise ValueError("Say what is ready with --message, or why not with --failed.")
+    text = (args.message if args.failed is None else args.failed).strip()
+    if not text or len(text.encode("utf-8")) > 16384:
+        raise ValueError("Write a message of at most 16 KiB.")
+
+    def edit(board):
+        shot = find_scene(board, args.scene)
+        task = shot.get("preparation")
+        if not task or task.get("sent") is None or task.get("done") is not None or task.get("problem") is not None:
+            raise ValueError(f"The director isn't waiting for a preparation of {code(shot)}.")
+        if args.failed is None:
+            if not (shot.get("generation") or {}).get("prompt"):
+                raise ValueError(f"Save the provider and prompt of {code(shot)} with method first.")
+            task.update(done=now(), message=text)
+        else:
+            task["problem"] = text
+        return code(shot)
+
+    print(update(edit) + (" is ready for the director to check and approve." if args.failed is None else " reported as not ready."))
+
+
 def set_providers(args):
     if sys.stdin.isatty():
         raise ValueError('Pass the list on standard input: {"providers":[{"name":"…","models":[{"id":"…","name":"…","estimate":"…"}]}]}')
@@ -485,6 +508,10 @@ def work():
     sub.add_argument("scene")
     for name in ("provider", "model", "prompt", "estimate"):
         sub.add_argument("--" + name)
+    sub = action("prepared", prepared, "Report that a scene is ready to approve. Generates nothing.")
+    sub.add_argument("scene")
+    sub.add_argument("--message", metavar="TEXT")
+    sub.add_argument("--failed", metavar="WHY")
     action("providers", set_providers, "Save the generation tools of this session from JSON on standard input.")
     args = parser.parse_args()
     args.run(args)
@@ -494,7 +521,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] not in ("new", "import", "-h", "--help") and not sys.argv[1].startswith("-"):
         return work()
     parser = argparse.ArgumentParser(prog="shepherdr storyboard", description=__doc__, allow_abbrev=False,
-                                     epilog="Also: reviews, done, blocked, take, asset, generated, method, providers. Each has --help.")
+                                     epilog="Also: reviews, done, blocked, take, asset, generated, method, prepared, providers. Each has --help.")
     parser.add_argument("action", choices=("new", "import"))
     parser.add_argument("--title", help="Production title (defaults to the current folder's name)")
     parser.add_argument("--presentation", action="store_true", help="Wait for manual advances between scenes")

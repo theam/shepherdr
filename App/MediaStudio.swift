@@ -37,7 +37,8 @@ final class MediaTerminationGuard: NSObject, NSApplicationDelegate {
 /// when Shepherdr launches. Only an explicit Open binds this window to a local folder.
 @MainActor @Observable
 final class MediaStudio {
-    enum Inspector: String, CaseIterable { case scene = "Scene", reviews = "All reviews" }
+    /// The scene under the playhead, or everything that waits for someone in the whole cut.
+    enum Inspector { case scene, queue }
     enum Surface { case storyboard, scene, finalCut, source }
     private(set) var surface = Surface.storyboard
     private(set) var previous: MediaSceneVersion?
@@ -156,6 +157,120 @@ final class MediaStudio {
     }
 
     func revoke(_ shot: MediaShot) { approvals[shot.id] = nil }
+
+    /// The agent is getting the scene ready, or will as soon as it's free.
+    func isPreparing(_ shot: MediaShot) -> Bool {
+        shot.preparation?.isRunning == true || queue.contains { $0.batch.preparations.contains { $0.id == shot.id } }
+    }
+
+    /// Ask the agent for the prompt, pictures, model and price of a run. It goes out now, on its
+    /// own: preparing spends nothing, so there is nothing to approve first.
+    func prepare(_ id: String, with target: MediaRecipient?, through cluster: ClusterStore) {
+        guard busy == nil, diskProblem == nil, let target, target == recipient, target.root == root else {
+            problem = "Open this storyboard from its agent’s session to ask for a preparation."
+            return
+        }
+        guard let shot = project.shots.first(where: { $0.id == id }), shot.generation?.isRunning != true, !isPreparing(shot) else { return }
+        approvals[id] = nil
+        let batch = MediaBatch(reviews: [], preparations: [shot])
+        run("Asking to prepare \(shot.code)") { [self] in
+            let prompt = try batch.prompt(projectID: project.id)
+            try await persist()
+            guard target == recipient else { throw MediaProblem("The active session changed.") }
+            await enqueue(Delivery(batch: batch, target: target, prompt: prompt), through: cluster)
+        }
+    }
+
+    /// Stop waiting for a preparation, or put its result out of the queue.
+    func dismissPreparation(of id: String) {
+        guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        queue.removeAll { $0.batch.preparations.contains { $0.id == id } }
+        var next = project
+        next.shots[index].preparation = nil
+        apply(next, selecting: shotID)
+    }
+
+    // MARK: Queue
+
+    /// Everything open, in the order the director should look at it.
+    enum Lane: CaseIterable { case validate, blocked, send, agent }
+
+    func lane(of note: MediaReview) -> Lane? {
+        if isQueued(note) { return .agent }
+        return switch note.stage {
+        case .done: .validate
+        case .blocked: .blocked
+        case .pending: .send
+        case .sent: .agent
+        case .accepted: nil
+        }
+    }
+
+    func lane(of shot: MediaShot) -> Lane? {
+        if isPreparing(shot) || shot.generation?.isRunning == true { return .agent }
+        if isApproved(shot) { return queue.contains { $0.batch.generations.contains { $0.id == shot.id } } ? .agent : .send }
+        guard let preparation = shot.preparation else { return nil }
+        if preparation.problem != nil { return .blocked }
+        return preparation.done != nil && shot.generation != nil ? .validate : nil
+    }
+
+    func scenes(in lane: Lane) -> [MediaShot] { project.shots.filter { self.lane(of: $0) == lane } }
+
+    /// By lane, and within one in the order of the cut.
+    var openReviews: [MediaReview] {
+        let ranked = project.reviews.enumerated().compactMap { offset, note -> (Int, Double, Int, MediaReview)? in
+            guard let lane = lane(of: note), let rank = Lane.allCases.firstIndex(of: lane) else { return nil }
+            return (rank, place(of: note)?.position.seconds ?? .infinity, offset, note)
+        }
+        return ranked.sorted { ($0.0, $0.1, $0.2) < ($1.0, $1.1, $1.2) }.map(\.3)
+    }
+
+    /// Closed reviews, the latest first.
+    var acceptedReviews: [MediaReview] {
+        project.reviews.filter { $0.stage == .accepted }.sorted { ($0.resolved ?? "") > ($1.resolved ?? "") }
+    }
+
+    var queueCount: Int {
+        project.reviews.filter { lane(of: $0) != nil }.count + project.shots.filter { lane(of: $0) != nil }.count
+    }
+
+    /// Where the open review is in its list, to move to the next or the previous one.
+    var reviewPosition: (index: Int, list: [MediaReview])? {
+        guard let review else { return nil }
+        let list = review.stage == .accepted ? acceptedReviews : openReviews
+        return list.firstIndex { $0.id == review.id }.map { ($0, list) }
+    }
+
+    func stepReview(_ delta: Int) {
+        guard busy == nil, let (index, list) = reviewPosition, list.indices.contains(index + delta) else { return }
+        focusReview(list[index + delta])
+    }
+
+    /// After a verdict, the next result that needs one. With none left, the queue.
+    private func judge(_ note: MediaReview, _ verdict: (inout MediaReview) -> Void) {
+        let open = openReviews
+        let index = open.firstIndex { $0.id == note.id } ?? 0
+        let next = (open[index...] + open[..<index]).first {
+            $0.id != note.id && (lane(of: $0) == .validate || lane(of: $0) == .blocked)
+        }
+        guard change(note, verdict) else { return }
+        rejections[note.id] = nil
+        guard reviewID == note.id else { return }
+        if let next { focusReview(next) }
+        else {
+            listReviews()
+            inspector = .queue
+            message = "Nothing left to validate"
+        }
+    }
+
+    /// What tells one entry of the history from another: its scene, and its file or its review.
+    func title(of item: MediaPresentation) -> String {
+        let note = project.reviews.first { $0.id == item.reviewID }
+        let code = note.flatMap { place(of: $0)?.span?.shot.code ?? $0.sceneNumber } ?? project.shots.first { $0.id == item.shotID }?.code
+        let subject = item.path.map { ($0 as NSString).lastPathComponent } ?? note.map { "Reply to “\($0.text)”" } ?? "Note from the agent"
+        return [code, subject].compactMap { $0 }.joined(separator: " · ")
+    }
     @ObservationIgnored private var lastDelivery = Date.distantPast
     var search = ""
     /// Consumed by the active session. A shared production never owns a
@@ -165,6 +280,8 @@ final class MediaStudio {
     var editingShot: MediaShot?
     private(set) var shotID: String?
     private(set) var reviewID: String?
+    /// Unfinished comments of rejections. Looking at another review doesn't lose one.
+    var rejections: [String: String] = [:]
     private(set) var proposal: MediaPresentation?
     private(set) var assetGeneration = 0
     private var undoStack = [Edit]()
@@ -279,6 +396,7 @@ final class MediaStudio {
             redoStack = []
             shotID = initial.shots.first?.id
             reviewID = nil
+            rejections = [:]
             proposal = nil
             noteDraft = nil
             editingShot = nil
@@ -750,6 +868,8 @@ final class MediaStudio {
             showScene(span.shot, at: local ?? .zero)
         } else {
             shotID = span.id
+            // The panel is about this scene now, not about the review that was open.
+            listReviews()
             goTo(span, near: point)
         }
         inspector = .scene
@@ -765,8 +885,15 @@ final class MediaStudio {
     /// The original moment stays available from the review.
     func focusReview(_ note: MediaReview) {
         guard let place = place(of: note) else { showReview(note); return }
+        let tab = inspector
         if surface == .scene, let span = place.span { showScene(span.shot, at: place.local) }
-        else { showCut(at: place.position) }
+        else {
+            // The player rounds down to a preview frame. At the start of a scene that frame can
+            // belong to the previous one.
+            showCut(at: place.span.flatMap { MediaPreview.position(in: $0, near: place.position) } ?? place.position)
+            if let span = place.span { shotID = span.id }
+        }
+        inspector = tab
         reviewID = note.id
         showsInspector = true
     }
@@ -1044,8 +1171,10 @@ final class MediaStudio {
 
     func showReview(_ note: MediaReview) {
         guard let root else { return }
+        let tab = inspector
+        defer { inspector = tab }
         clearReview()
-        shotID = note.shotID
+        shotID = place(of: note)?.span?.id ?? note.shotID
         if let source = note.source {
             surface = .source
             playback.open(source, in: root, at: note.time, note: note)
@@ -1560,17 +1689,18 @@ final class MediaStudio {
 
     func isQueued(_ note: MediaReview) -> Bool { pendingReviews.contains { $0.id == note.id } }
 
-    private func change(_ note: MediaReview, _ edit: (inout MediaReview) -> Void) {
-        guard busy == nil, let index = project.reviews.firstIndex(where: { $0.id == note.id }) else { return }
+    @discardableResult private func change(_ note: MediaReview, _ edit: (inout MediaReview) -> Void) -> Bool {
+        guard busy == nil, let index = project.reviews.firstIndex(where: { $0.id == note.id }) else { return false }
         guard !isQueued(note) else {
             problem = "This review is waiting to be sent. Stop sending to change it."
-            return
+            return false
         }
         var next = project
         edit(&next.reviews[index])
-        do { try next.validate() } catch { problem = error.localizedDescription; return }
+        do { try next.validate() } catch { problem = error.localizedDescription; return false }
         project = next
         isDirty = true
+        return true
     }
 
     func deleteReview(_ note: MediaReview) {
@@ -1581,16 +1711,13 @@ final class MediaStudio {
     }
 
     /// The director's verdict on finished work.
-    func accept(_ note: MediaReview) {
-        change(note) { $0.accept() }
-        if reviewID == note.id { listReviews() }
-    }
+    func accept(_ note: MediaReview) { judge(note) { $0.accept() } }
 
     /// Back to the next batch, with what is still missing.
     func reject(_ note: MediaReview, because comment: String) {
         let comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !comment.isEmpty else { return }
-        change(note) { $0.reopen(with: comment) }
+        judge(note) { $0.reopen(with: comment) }
     }
 
     func reopen(_ note: MediaReview) { change(note) { $0.reopen() } }
@@ -1698,7 +1825,8 @@ final class MediaStudio {
                     batch.reviews.allSatisfy { current[$0.id] == $0 } &&
                     batch.generations.allSatisfy { scene in
                         project.shots.contains { $0.id == scene.id && isApproved($0) && $0.generationFingerprint == scene.generationFingerprint }
-                    }
+                    } &&
+                    batch.preparations.allSatisfy { scene in project.shots.contains { $0.id == scene.id && $0.generation == scene.generation } }
             }
             guard unchanged() else { throw MediaProblem("A review, scene or recipient changed. Check the batch.") }
             let accepted = try await target.offer(delivery.prompt, through: cluster, willPrompt: { attempted = true }, stillValid: unchanged)
@@ -1725,7 +1853,7 @@ final class MediaStudio {
     }
 
     private func markSent(_ batch: MediaBatch) async throws {
-        let reviews = Set(batch.reviews.map(\.id)), scenes = Set(batch.generations.map(\.id))
+        let reviews = Set(batch.reviews.map(\.id)), scenes = Set(batch.generations.map(\.id)), asked = Set(batch.preparations.map(\.id))
         for id in scenes { approvals[id] = nil }
         try await persist { next in
             for i in next.reviews.indices where reviews.contains(next.reviews[i].id) && next.reviews[i].stage == .pending {
@@ -1735,6 +1863,10 @@ final class MediaStudio {
                 next.shots[i].generation?.sent = Date().ISO8601Format()
                 next.shots[i].generation?.done = nil
                 next.shots[i].generation?.problem = nil
+                next.shots[i].preparation = nil
+            }
+            for i in next.shots.indices where asked.contains(next.shots[i].id) {
+                next.shots[i].preparation = MediaPreparation(sent: Date().ISO8601Format())
             }
         }
     }

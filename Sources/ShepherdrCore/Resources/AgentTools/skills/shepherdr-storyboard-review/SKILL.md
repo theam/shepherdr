@@ -1,6 +1,6 @@
 ---
 name: shepherdr-storyboard-review
-description: Work through a batch of reviews and approved generations from Shepherdr’s Slopcore Mode, or list the video generation tools of this session for a storyboard. Use when a prompt says "Media batch", names review IDs of a storyboard.json, or asks to resolve the director’s reviews of a video or presentation.
+description: Work through a batch of reviews and approved generations from Shepherdr’s Slopcore Mode, or list the video generation tools of this session for a storyboard. Also prepares a scene for a generation: its prompt, pictures, model and price. Use when a prompt says "Media batch", names review IDs of a storyboard.json, or asks to resolve the director’s reviews of a video or presentation.
 ---
 
 # Resolve the director’s reviews
@@ -57,6 +57,29 @@ For each scene the prompt lists, run that provider, model and prompt exactly onc
 ```
 
 If a review needs a paid generation the batch doesn’t approve, propose it with `method` and hand the review back as `blocked`, saying what to approve.
+
+## Prepare a generation
+
+When the batch asks you to prepare a scene, leave it ready to approve and stop there. Never run the generation.
+
+1. Read the scene in `storyboard.json`, the ones beside it and its open reviews. If the director chose a provider or model, keep it. If they wrote a prompt, it is your brief. If there is no provider yet, list the tools as below and propose the one that suits the shot.
+2. Gather the pictures the model takes: a concept, a first or last frame, references of characters, places or style. Look first in the project, and take stills from existing takes when continuity matters. Make a new one only with a tool that costs nothing, such as a local render. If it needs a paid picture, don’t make it: say so in the message.
+3. Link each one with its role:
+
+   ```sh
+   ~/.shepherdr/bin/shepherdr storyboard asset s03 plates/s03_first.png --role frame
+   ```
+4. Write the final prompt for that model: subject, action, camera, light, style and duration, and what each picture is for. Save it with the price of one run, if the provider tells you:
+
+   ```sh
+   ~/.shepherdr/bin/shepherdr storyboard method s03 --provider PROVIDER --model MODEL_ID --prompt '…' --estimate '35 credits'
+   ```
+5. Report it, in the director’s language:
+
+   ```sh
+   ~/.shepherdr/bin/shepherdr storyboard prepared s03 --message 'Prompt for a slow push in, with the last frame of s02 as the first frame.'
+   ~/.shepherdr/bin/shepherdr storyboard prepared s03 --failed 'There is no picture of the character.'
+   ```
 
 ## Generation tools
 

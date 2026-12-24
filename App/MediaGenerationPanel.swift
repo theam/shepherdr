@@ -17,7 +17,8 @@ struct MediaGenerationPanel: View {
     private var terms: String { [generation?.provider, generation?.model].compactMap { $0 }.joined(separator: " · ") }
 
     var body: some View {
-        let running = generation?.isRunning == true, approved = studio.isApproved(shot)
+        let preparing = studio.isPreparing(shot), approved = studio.isApproved(shot)
+        let running = generation?.isRunning == true
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Menu(terms.isEmpty ? "Choose a method" : terms) {
@@ -43,16 +44,17 @@ struct MediaGenerationPanel: View {
                 MediaIcon("arrow.clockwise", "Ask the agent which tools, models and prices it has. Spends nothing.", tint: Theme.cyan) {
                     studio.requestProviders(through: model.cluster)
                 }.disabled(model.mediaRecipient(for: studio) == nil)
-            }.disabled(running)
+            }.disabled(running || preparing)
             if studio.providers == nil {
                 note("Ask the agent for its connected tools with the arrow. Blender works without it.")
             }
+            if !running && !approved { preparation(preparing) }
             if let generation {
                 TextField("Prompt for this scene", text: $prompt, axis: .vertical).lineLimit(2...6).textFieldStyle(.plain)
                     .padding(8).background(Theme.background, in: RoundedRectangle(cornerRadius: 4)).focused($writing)
                     .onChange(of: writing) { if !writing { savePrompt() } }
                     .onDisappear { savePrompt() }
-                    .disabled(running)
+                    .disabled(running || preparing)
                 if generation.isLocal {
                     note(shot.assets(.source).contains { $0.path.lowercased().hasSuffix(".blend") } ? "Renders the linked Blender scene." :
                         "Link a .blend file in Sources, or the agent creates one.")
@@ -72,7 +74,7 @@ struct MediaGenerationPanel: View {
                         Spacer()
                         Button("Withdraw") { studio.revoke(shot) }.buttonStyle(.plain).foregroundStyle(Theme.dim)
                     }
-                } else {
+                } else if !preparing {
                     Button(generation.isLocal ? "MARK AS READY" : "APPROVE ONE RUN…") {
                         savePrompt()
                         if generation.isLocal { approve() } else { confirming = true }
@@ -90,6 +92,28 @@ struct MediaGenerationPanel: View {
         }
         .onAppear { prompt = generation?.prompt ?? "" }
         .onChange(of: generation?.prompt) { if !writing { prompt = generation?.prompt ?? "" } }
+    }
+
+    /// The agent does the groundwork. The run itself still needs the approval below.
+    @ViewBuilder private func preparation(_ preparing: Bool) -> some View {
+        if preparing {
+            Label(shot.preparation?.isRunning == true ? "The agent is preparing it" : "Waiting for the agent to prepare it", systemImage: "hourglass")
+                .foregroundStyle(Theme.lilac)
+            Button("Stop waiting") { studio.dismissPreparation(of: shot.id) }.buttonStyle(.plain).foregroundStyle(Theme.dim)
+                .help("Doesn’t interrupt an agent that already started")
+        } else {
+            let target = model.mediaRecipient(for: studio)
+            Button("ASK AGENT TO PREPARE") {
+                savePrompt()
+                studio.prepare(shot.id, with: target, through: model.cluster)
+            }
+            .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan)).disabled(target == nil)
+            .help("It writes the prompt, gathers the reference pictures and proposes a model and price. Spends nothing.")
+            if let problem = shot.preparation?.problem {
+                Text(problem).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true)
+            } else if let message = shot.preparation?.message { note("Agent · " + message) }
+            else if generation == nil { note("It writes the prompt, gathers the pictures and proposes a model and price, without spending.") }
+        }
     }
 
     private func choose(_ provider: String, model: String? = nil, estimate: String? = nil) {

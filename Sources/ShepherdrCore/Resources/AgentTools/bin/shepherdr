@@ -733,6 +733,7 @@ Usage:
   shepherdr storyboard take SCENE FILE | asset SCENE FILE --role ROLE
                                        Add a take to the cut, or a concept, frame, reference or source
   shepherdr storyboard method SCENE [--provider NAME] [--model ID] [--prompt TEXT] [--estimate COST]
+  shepherdr storyboard prepared SCENE --message TEXT | --failed WHY
   shepherdr storyboard generated SCENE FILE | --failed WHY
   shepherdr storyboard providers       Propose, report and list generations (never approves spending)
   shepherdr skill [NAME]               Print shepherdr, shepherdr-storyboard-new,
