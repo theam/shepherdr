@@ -1,10 +1,10 @@
 Native macOS console for herding your coding agents across your Herdr machines: one prioritized queue, the real terminal of every session, a browser per session, and a notification when it's your turn.
 
-### What's new in 0.11.1
+### What's new in 0.11.2
 
-From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from 0.10? [Shepherdr 0.11.0](https://github.com/theam/shepherdr/releases/tag/v0.11.0) added the Browser, Resources and Files panels beside the terminal, Slopcore Mode for editing and reviewing video with your agent, and Shepherdr Remote for Android.
+From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from an earlier version? [0.11.1](https://github.com/theam/shepherdr/releases/tag/v0.11.1) made Codex sessions scroll again, and [0.11.0](https://github.com/theam/shepherdr/releases/tag/v0.11.0) added the Browser, Resources and Files panels beside the terminal, Slopcore Mode for editing and reviewing video with your agent, and Shepherdr Remote for Android.
 
-- **Codex sessions scroll again after working for a while.** The wheel and trackpad now scroll what is under the pointer in full-screen programs that read the mouse, such as Codex. Before, a Codex session whose turn had filled the screen ignored the wheel, even after resizing the window. Shepherdr Remote scrolls them at the middle of the screen.
+- **The shortcuts Claude Code and Codex show now work from the keyboard.** Keys pressed with Control, Option or Shift, such as **⌃⏎**, **⌃⌫**, **⌃/** or **⌥↑**, used to do nothing in the terminal. They now reach the program. macOS keeps some for itself, such as **⌃↑** for Mission Control; you can turn those off in **System Settings → Keyboard → Keyboard Shortcuts**.
 
 ### Download and install
 
