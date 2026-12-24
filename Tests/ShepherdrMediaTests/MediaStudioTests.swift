@@ -127,7 +127,7 @@ extension MediaStudioTests {
         #expect(sent.count == 1)
         #expect(sent.first?.contains("local/test:p1") == true)
         #expect(sent.first?.contains(note.id) == true)
-        #expect(sent.first?.contains("Adjust just this edge") == false) // The agent reads it with the command.
+        #expect(sent.first?.contains(": Adjust just this edge") == true) // The director recognizes the task in the conversation.
         #expect(note.stage == .sent && studio.nextReviews.isEmpty)
         #expect(studio.reviewCues.map(\.time) == [note.time])
         studio.showCut()

@@ -256,6 +256,15 @@ JSON
     [ "$status" -ne 0 ] || problem "reported a run nobody approved"
     run_outside storyboard 'done' nobody --message x
     [ "$status" -ne 0 ] || problem "answered an unknown review"
+    # A review still in the director's queue isn't work yet.
+    run_outside storyboard reviews --all
+    case $output in *Later*) problem "listed a draft review with --all" ;; esac
+    expect_output '1 not sent yet'
+    run_outside storyboard 'done' r2 --message x
+    [ "$status" -ne 0 ] || problem "handed back a review that wasn't sent"
+    run_outside storyboard blocked r1 r2 --message x
+    [ "$status" -ne 0 ] || problem "handed back a batch with a review that wasn't sent"
+    expect_output "hasn't sent r2"
     cmp -s "$home/original" "$board" || problem "a refused command changed the board"
     run_outside storyboard take S01 renders/new.mp4 --label 'Warm' --start 0.5
     expect_status 0
@@ -265,7 +274,7 @@ JSON
     expect_status 0
     run_outside storyboard 'done' r1 --message 'Más cálido' --file renders/new.mp4
     expect_status 0
-    run_outside storyboard blocked r2 --message 'No plate'
+    run_outside storyboard blocked r2 --message 'No plate' --requested
     expect_status 0
     output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","estimate":"3 credits"}]}]}' |
         HOME="$home" "$shell" "$cli" storyboard providers 2>&1)

@@ -216,9 +216,9 @@ When the director chooses **Send**, one Herdr prompt goes to the active local ag
 
 | Command | What it does |
 | --- | --- |
-| `storyboard reviews [ID…]` | Prints those reviews as JSON. Without IDs, the ones the director sent, or every open one with `--all`. Each has the request, the director’s later comments, the moment, the frame and box, and the current state of the scene. |
+| `storyboard reviews [ID…]` | Prints those reviews as JSON. Without IDs, the ones the director sent, or with `--all` also those already handed back. It never lists the ones still waiting to be sent, only how many there are. Each has the request, the director’s later comments, the moment, the frame and box, and the current state of the scene. |
 | `storyboard done ID --message TEXT [--file PATH]` | Hands a review back for validation. `--file` lets the director compare a result. |
-| `storyboard blocked ID --message TEXT` | Hands it back with the reason it couldn’t be done. |
+| `storyboard blocked ID --message TEXT` | Hands it back with the reason it couldn’t be done. Like `done`, it refuses a review the director hasn’t sent. `--requested` is for one that a batch prompt lists or the director asked for in the conversation. |
 | `storyboard take SCENE PATH [--label TEXT]` | Adds a take and puts it in the cut. |
 | `storyboard asset SCENE PATH --role ROLE` | Links a `concept`, `frame`, `reference` or `source`. A new concept keeps the old one as a reference. |
 | `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt`, `--estimate`, `--option ID=VALUE` and `--lip-sync on` or `off`. Changing the model, an option or lip sync without a new estimate clears the old one. |

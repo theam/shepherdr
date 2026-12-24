@@ -284,8 +284,12 @@ def show_reviews(args):
     if args.ids:
         notes = [find_review(board, name) for name in args.ids]
     else:
-        wanted = ("pending", "sent", "blocked", "done") if args.all else ("sent",)
+        wanted = ("sent", "blocked", "done") if args.all else ("sent",)
         notes = [note for note in board.get("reviews", []) if stage(note) in wanted]
+        # Drafts stay out of sight, so nobody works on them early.
+        drafts = sum(stage(note) == "pending" for note in board.get("reviews", []))
+        if drafts:
+            print(f"{drafts} not sent yet and left out. Leave them until the director sends them.", file=sys.stderr)
     scenes, items = {}, []
     for note in notes:
         target = note.get("shotID")
@@ -318,6 +322,9 @@ def answer(args):
             note = find_review(board, name)
             if note.get("resolved") is not None:
                 raise ValueError(f"The director already accepted {name}.")
+            if stage(note) == "pending" and not args.requested:
+                raise ValueError(f"The director hasn't sent {name} yet, so leave it. Repeat with --requested only if a batch prompt "
+                                 "lists that ID or the director asked you for it in this conversation.")
             reply = compact(dict(projectID=board["id"], reviewID=name, message=text, path=path, sha256=sha))
             replies = note.setdefault("replies", [])
             if reply not in replies:
@@ -549,11 +556,12 @@ def work():
 
     sub = action("reviews", show_reviews, "Print reviews and their scenes as JSON. Without IDs, those the director sent.")
     sub.add_argument("ids", nargs="*", metavar="ID")
-    sub.add_argument("--all", action="store_true", help="Every open review")
+    sub.add_argument("--all", action="store_true", help="Also those already handed back")
     for name, text in (("done", "Hand a review to the director to validate."), ("blocked", "Say why a review can't be done.")):
         sub = action(name, answer, text)
         sub.add_argument("ids", nargs="+", metavar="ID")
         sub.add_argument("--message", required=True, help="What changed, or why not. - reads standard input")
+        sub.add_argument("--requested", action="store_true", help="A batch prompt lists it, or the director asked for it in this conversation")
         if name == "done":
             sub.add_argument("--file", help="A result to compare with the original")
     sub = action("take", add_take, "Add a take to a scene and put it in the cut. The previous one stays.")

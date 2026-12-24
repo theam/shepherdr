@@ -729,7 +729,8 @@ Usage:
                                        Draft storyboard.json here for Slopcore Mode (optional Python 3)
   shepherdr storyboard reviews [ID]... The director's reviews and their scenes, as JSON
   shepherdr storyboard done|blocked ID... --message TEXT
-                                       Hand each review back for the director to validate
+                                       Hand each review back for the director to validate.
+                                       Reviews the director hasn't sent are refused
   shepherdr storyboard take SCENE FILE | asset SCENE FILE --role ROLE
                                        Add a take to the cut, or a concept, frame, reference or source
   shepherdr storyboard method SCENE [--provider NAME] [--model ID] [--prompt TEXT] [--estimate COST]

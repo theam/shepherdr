@@ -145,12 +145,23 @@ struct MediaSyncTests {
         let notes = (1...9).map { MediaReview(text: "SECRET \($0) " + String(repeating: "abc", count: 4_000), shotID: "a", source: nil, time: .zero) }
         let text = try MediaBatch(reviews: notes).prompt(projectID: "demo")
         for note in notes { #expect(text.contains(note.id)) }
-        #expect(!text.contains("SECRET") && text.utf8.count < 4_000 && text.contains("Do not spend credits"))
+        #expect(text.contains("- Review: SECRET 1 abc") && !text.contains(String(repeating: "abc", count: 50)) && text.utf8.count < 5_000 && text.contains("Do not spend credits"))
         var shot = MediaShot(id: "s", title: "S")
         shot.generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
         let paid = try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo")
         #expect(paid.contains("exactly 1 generation") && paid.contains("Acme") && !paid.contains("Do not spend credits"))
         #expect(paid.contains(#""lipSync":false"#))
+        #expect(paid.contains("Work only on what this prompt lists"))
+        // The director sees at a glance what went out.
+        #expect(paid.hasPrefix("New batch from the storyboard: "))
+        let long = MediaReview(text: "Hold\n the sun " + String(repeating: "a beat longer ", count: 20), shotID: "one", source: nil,
+                               time: MediaTime(seconds: 0), sceneNumber: "s07")
+        let lines = MediaBatch(reviews: [long], preparations: [shot]).summary.split(separator: "\n")
+        #expect(lines.count == 3 && lines[0] == "New batch from the storyboard: 2 tasks")
+        #expect(lines[1].hasPrefix("- Review s07: Hold the sun a beat longer") && lines[1].hasSuffix("…") && lines[1].count < 140)
+        #expect(lines[2].hasPrefix("- Prepare \(shot.code)"))
+        let many = MediaBatch(reviews: (0..<30).map { _ in MediaReview(text: "x", shotID: nil, source: nil, time: MediaTime(seconds: 0)) }).summary
+        #expect(many.contains("30 tasks") && many.contains("- and 11 more"))
         shot.lipSync = true
         shot.generation?.options = ["resolution": "1080p"]
         for text in [try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo"),

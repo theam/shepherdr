@@ -8,6 +8,8 @@ Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media and an invented
 - **Approvals.** Changing lip sync or an option withdrew the approval. A scene that needs lip sync couldn’t be approved on a model reported without it. The batch prompt carried both choices.
 - **Agent command.** `Tests/AgentTools/test.sh` checks `method --option` and `--lip-sync`, that a change clears the old price, and that `providers` rejects a price for an option the model lacks.
 - **Long prompts.** With the pointer on the prompt, wheel events scrolled its text and left the panel still, both while editing and while read-only. In the old field the same events moved the panel.
+- **Unsent reviews.** The command tests check that `reviews --all` leaves them out, and that `done` and `blocked` refuse them without changing the file. How a real agent follows the new instructions hasn’t been observed.
+- **Batch message.** An isolated Claude Code 2.1.358, without a model, showed a multi-line prompt in full once sent. While typed it folds as pasted text.
 - **Layouts.** Rendered the panel with options, with a model that has no lip sync, and the batch sheet.
 - **Not checked by hand:** clicks in the real app, a real agent reporting its models, and a paid run.
 

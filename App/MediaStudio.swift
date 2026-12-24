@@ -2031,7 +2031,9 @@ final class MediaStudio {
         run("Asking for generation tools") { [self] in
             try await persist()
             try await target.send("""
-            List the video generation tools available in this session, without generating or spending anything. Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it): write \(MediaProviders.path) with the providers connected here over MCP and the models each one reports: whether it does lip sync, the options that change the result or the cost, such as resolution, and the price of one run for each combination when known. Then fill in the missing "generation.estimate" of each scene in \(MediaRepository.path) that has a provider and model, for its own options and lip sync.
+            New request from the storyboard: list your video generation tools
+
+            Instructions for the agent. List the video generation tools available in this session, without generating or spending anything, and without working on any review. Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it): write \(MediaProviders.path) with the providers connected here over MCP and the models each one reports: whether it does lip sync, the options that change the result or the cost, such as resolution, and the price of one run for each combination when known. Then fill in the missing "generation.estimate" of each scene in \(MediaRepository.path) that has a provider and model, for its own options and lip sync.
             """, through: cluster)
             message = "Asked \(target.name) for its generation tools"
         }
