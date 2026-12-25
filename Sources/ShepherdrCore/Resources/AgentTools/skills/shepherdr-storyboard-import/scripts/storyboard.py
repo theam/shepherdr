@@ -387,8 +387,10 @@ def show_batch(args):
         ready = shot is not None and running(shot.get("generation")) and any(current(name) and stage(notes[name]) == "sent" for name in answers)
         generations.append(dict(terms(item), number=item["scene"], answers=answers, state=state(ready)))
     for item in batch["preparations"] + batch["generations"]:
-        if item["sceneID"] in shots:
-            scenes.setdefault(item["sceneID"], brief(shots[item["sceneID"]]))
+        # A scene divided meanwhile is all of its parts.
+        for shot in shots.values():
+            if item["sceneID"] == shot["id"] or item["sceneID"] in (shot.get("ancestors") or []):
+                scenes.setdefault(shot["id"], brief(shot))
     tasks = reviews + preparations + generations
     print(json.dumps(dict(batch=args.code, project=board["id"], instructions=batch["instructions"], open=sum(t["state"] == "open" for t in tasks),
                           reviews=reviews, preparations=preparations, generations=generations, scenes=list(scenes.values())),

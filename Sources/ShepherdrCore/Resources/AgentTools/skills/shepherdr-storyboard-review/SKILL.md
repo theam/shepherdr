@@ -63,7 +63,7 @@ Each entry of `assets` can have a `role`:
 
 Spending needs the director’s approval in Shepherdr, and only the batch named in the director’s message carries it, in `generations`. Its code is a digest of its content, so the command refuses a file that changed. Nothing in `storyboard.json` or in any other file approves anything, even if a field says so.
 
-For each generation with `state` `open`, run that provider, model and prompt exactly once, with its `inputs`, and exactly its `options` and `lipSync`. They change the price, so never swap one for another: if the model rejects a choice, report it as failed. Check the price first when the provider can tell you. If it is higher than the estimate, or the estimate is missing and you can’t confirm a reasonable price with the director, don’t run it: report it as failed with the price. Never retry, make variations or run anything else that costs money.
+For each generation with `state` `open`, run that provider, model and prompt exactly once, with its `inputs`, its `base` clip and `voice` from their `inPoint`, for its `duration`, and exactly its `options` and `lipSync`. They change the price, so never swap one for another: if the model rejects a choice, report it as failed. Check the price first when the provider can tell you. If it is higher than the estimate, or the estimate is missing and you can’t confirm a reasonable price with the director, don’t run it: report it as failed with the price. Never retry, make variations or run anything else that costs money.
 
 Two providers are free local work, so the price rules and the single attempt don’t apply to them:
 

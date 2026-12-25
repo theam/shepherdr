@@ -280,6 +280,10 @@ public struct MediaBatch: Sendable {
             let provider, model, prompt, estimate: String?
             let lipSync: Bool?
             let options: [String: String]?
+            /// The clip it starts from and the voice it follows, from their exact points.
+            let base, voice: MediaInput?
+            /// How long the scene was when approved. It can be divided before the agent reads this.
+            let duration: MediaTime?
             let inputs: [Input]?
         }
         struct Input: Encodable { let role, path: String }
@@ -315,7 +319,8 @@ public struct MediaBatch: Sendable {
             .init(reviews: run?.reviews.map(task), sceneID: shot.id, scene: shot.code,
                   provider: shot.generation?.provider, model: shot.generation?.model, prompt: shot.generation?.prompt,
                   estimate: run == nil ? nil : shot.generation?.estimate, lipSync: run == nil ? shot.lipSync : shot.lipSync ?? false,
-                  options: shot.generation?.options,
+                  options: shot.generation?.options, base: shot.generation?.base, voice: shot.generation?.voice,
+                  duration: run == nil ? nil : shot.duration,
                   inputs: run == nil ? nil : (shot.assets ?? []).map { .init(role: $0.kind.rawValue, path: $0.path) })
         }
         let encoder = JSONEncoder()

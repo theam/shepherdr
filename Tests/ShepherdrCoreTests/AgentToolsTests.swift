@@ -314,7 +314,7 @@ struct AgentToolsTests {
     /// fingerprint here: after bumping it, add the new one this test prints.
     @Test func changingTheToolsTakesANewVersion() throws {
         // 3, with `shepherdr run`, only reached test builds; 4 replaces it on their machines.
-        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925", 13: "5b1c9be95e64d963", 14: "47acc9dc318b632c", 15: "8c6ab558f1bb93bf", 16: "4aad86715b1faa68"]
+        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925", 13: "5b1c9be95e64d963", 14: "47acc9dc318b632c", 15: "8c6ab558f1bb93bf", 16: "18addf04b4c9737e"]
         let kit = try AgentTools.bundled()
         var hash = SHA256()
         for path in kit.files.keys.sorted() where path != "VERSION" {

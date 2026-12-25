@@ -424,8 +424,8 @@ public final class MediaPreview {
 
     /// Export the same picture instructions and sound the director auditioned. Never replace
     /// an existing file or expose a partial movie at the requested destination.
-    public func export(to url: URL) async throws {
-        let range = CMTimeRange(start: .zero, duration: duration.cmTime)
+    public func export(to url: URL, only part: CMTimeRange? = nil) async throws {
+        let range = part ?? CMTimeRange(start: .zero, duration: duration.cmTime)
         let files = FileManager.default
         guard url.isFileURL, url.pathExtension.lowercased() == "mp4" else { throw MediaProblem("Choose an MP4 file.") }
         guard !files.fileExists(atPath: url.path) else { throw MediaProblem("Choose a new file name for the draft.") }

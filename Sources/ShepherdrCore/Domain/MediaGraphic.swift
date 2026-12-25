@@ -264,7 +264,17 @@ extension MediaProject {
         var item = item
         item.start = start
         item.anchor = anchor
-        if let anchor, let origin = origin(of: anchor) { item.anchor?.offset = MediaTime(start.cmTime - origin) }
+        if let anchor, let origin = origin(of: anchor) {
+            item.anchor?.offset = MediaTime(start.cmTime - origin)
+            // The offset keeps a place before the film. The document's own start can't.
+            if !start.isValid { item.start = .zero }
+        } else if !start.isValid {
+            // Nothing holds that place any more: leave out the part before the film, in step.
+            guard var rest = item.within(start: .zero, end: nil) else { item.start = .zero; return item }
+            rest.anchor = anchor
+            rest.versions = item.versions
+            return rest
+        }
         return item
     }
 

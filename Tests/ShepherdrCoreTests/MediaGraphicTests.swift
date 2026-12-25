@@ -8,7 +8,7 @@ import Testing
 /// which source frame it shows.
 @MainActor @Suite(.serialized)
 struct MediaGraphicTests {
-    static let film = CMTime(value: 1, timescale: 24)
+    nonisolated static let film = CMTime(value: 1, timescale: 24)
     private nonisolated static let cell = 48
 
     private func frame(_ number: Int, _ rate: CMTime = film) -> MediaTime {
@@ -33,7 +33,7 @@ struct MediaGraphicTests {
     }
 
     /// Straight alpha, no sound. One square is half transparent.
-    static func movie(_ url: URL, frames: Int, rate: CMTime = film, codec: AVVideoCodecType = .proRes4444, width: Int = 1280, height: Int = 720) async throws {
+    nonisolated static func movie(_ url: URL, frames: Int, rate: CMTime = film, codec: AVVideoCodecType = .proRes4444, width: Int = 1280, height: Int = 720) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
@@ -81,7 +81,29 @@ struct MediaGraphicTests {
         try #require(writer.status == .completed)
     }
 
-    private struct Picture {
+    /// Away from the main actor, where the other tests wait for their turn.
+    private nonisolated static func read(_ image: CGImage) async throws -> Picture { try Picture(image) }
+
+    /// The number in each frame of a movie, by its place at 24 fps. -1 without a graphic.
+    private nonisolated static func numbers(in file: URL) async throws -> [Int: Int] {
+        let asset = MediaFiles.avAsset(file)
+        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        let reader = try AVAssetReader(asset: asset)
+        let source = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(source)
+        try #require(reader.startReading())
+        var numbers = [Int: Int]()
+        let context = CIContext()
+        while let sample = source.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let image = CIImage(cvPixelBuffer: buffer)
+            let index = Int((CMSampleBufferGetPresentationTimeStamp(sample).seconds * 24).rounded())
+            numbers[index] = try Picture(#require(context.createCGImage(image, from: image.extent))).number ?? -1
+        }
+        return numbers
+    }
+
+    private struct Picture: Sendable {
         let bytes: [UInt8]
         init(_ image: CGImage) throws {
             var data = [UInt8](repeating: 0, count: 1280 * 720 * 4)
@@ -127,7 +149,7 @@ struct MediaGraphicTests {
         #expect(preview.clean != nil)
 
         func shown(_ preview: MediaPreview, _ number: Int, clean: Bool = false) async throws -> Int? {
-            try await Picture(preview.displayFrame(at: frame(number), clean: clean)).number
+            try await Self.read(preview.displayFrame(at: frame(number), clean: clean)).number
         }
         #expect(try await shown(preview, 1012) == nil)
         for number in 1013..<1106 { #expect(try await shown(preview, number) == number - 1013) }
@@ -158,23 +180,10 @@ struct MediaGraphicTests {
         }
 
         let file = root.appendingPathComponent("film.mp4")
-        try await preview.export(to: file)
-        let asset = MediaFiles.avAsset(file)
-        let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-        let reader = try AVAssetReader(asset: asset)
-        let source = AVAssetReaderTrackOutput(track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        reader.add(source)
-        reader.timeRange = CMTimeRange(start: frame(1010).cmTime, end: frame(1110).cmTime)
-        try #require(reader.startReading())
-        var numbers = [Int: Int]()
-        let context = CIContext()
-        while let sample = source.copyNextSampleBuffer() {
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let image = CIImage(cvPixelBuffer: buffer)
-            let index = Int((CMSampleBufferGetPresentationTimeStamp(sample).seconds * 24).rounded())
-            numbers[index] = try Picture(#require(context.createCGImage(image, from: image.extent))).number ?? -1
-        }
-        for number in 1010..<1110 { #expect(numbers[number] == ((1013..<1106).contains(number) ? number - 1013 : -1), "frame \(number)") }
+        // The stretch around the phrase: the whole film would keep the other tests waiting.
+        try await preview.export(to: file, only: CMTimeRange(start: frame(1010).cmTime, end: frame(1110).cmTime))
+        let numbers = try await Self.numbers(in: file)
+        for number in 1010..<1110 { #expect(numbers[number - 1010] == ((1013..<1106).contains(number) ? number - 1013 : -1), "frame \(number)") }
     }
 
     @Test func straightAlphaKeyframesLayersAndMissingFiles() async throws {
@@ -190,7 +199,7 @@ struct MediaGraphicTests {
         project.graphics = [MediaGraphic(id: "a", path: "a.mov", start: .zero, duration: frame(24))]
         func picture(_ number: Int) async throws -> (Picture, MediaPreview) {
             let preview = try await MediaPreview.build(root: root, project: project)
-            return (try await Picture(preview.displayFrame(at: frame(number))), preview)
+            return (try await Self.read(preview.displayFrame(at: frame(number))), preview)
         }
         // The same colors, opaque and already mixed, are painted in the movie itself.
         func close(_ a: [Int], _ b: [Int]) -> Bool { zip(a, b).allSatisfy { abs($0 - $1) < 10 } }
@@ -201,7 +210,7 @@ struct MediaGraphicTests {
         #expect(plain.pixel(700, 400)[2] > 247)
 
         // The compositor doesn't change the tone of what goes through it.
-        let direct = try await Picture(MediaSamples.frame(root.appendingPathComponent("a.mov"), at: .zero, maxSize: 1280).image)
+        let direct = try await Self.read(MediaSamples.frame(root.appendingPathComponent("a.mov"), at: .zero, maxSize: 1280).image)
         #expect(close(plain.pixel(11 * Self.cell + 24, 24), direct.pixel(11 * Self.cell + 24, 24)))
 
         project.graphics[0].opacity = 0.5
@@ -243,7 +252,7 @@ struct MediaGraphicTests {
             project.graphics = [MediaGraphic(id: "g", path: path, start: frame(5, rate.cmTime), duration: frame(20, rate.cmTime))]
             let preview = try await MediaPreview.build(root: root, project: project)
             for number in [4, 5, 12, 13, 24, 25] {
-                let shown = try await Picture(preview.displayFrame(at: frame(number, rate.cmTime))).number
+                let shown = try await Self.read(preview.displayFrame(at: frame(number, rate.cmTime))).number
                 #expect(shown == ((5..<25).contains(number) ? number - 5 : nil), "\(name) fps, frame \(number)")
             }
         }
@@ -270,6 +279,23 @@ struct MediaGraphicTests {
         #expect(copy == project)
     }
 
+    @Test func aGraphicCanStartBeforeTheFilmAndStillBeEdited() throws {
+        var project = MediaProject(shots: [MediaShot(id: "a", title: "A", duration: frame(48))])
+        var item = MediaGraphic(id: "g", path: "g.mov", start: .zero, duration: frame(24), anchor: .init(kind: .scene, id: "a", offset: MediaTime(value: -6, timescale: 24)))
+        item.versions = [MediaGraphicVersion(id: "v", path: "old.mov", sha256: nil, inPoint: nil, created: nil)]
+        project.graphics = [item]
+        let placed = project.placedGraphics[0]
+        #expect(placed.start.seconds == -0.25)
+        project.graphics = [project.placing(placed, at: placed.start, following: placed.anchor)]
+        try project.validate()
+        #expect(project.placedGraphics[0].start.seconds == -0.25)
+        // Following the film again, it loses what came before it and stays in step.
+        project.graphics = [project.placing(placed, at: placed.start, following: nil)]
+        try project.validate()
+        let rest = project.graphics[0]
+        #expect(rest.start.seconds == 0 && rest.inPoint.seconds == 0.25 && rest.duration.seconds == 0.75 && rest.versions?.count == 1)
+    }
+
     @Test func aWordLightsUpWithoutMovingTheLine() async throws {
         let root = try folder()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -282,8 +308,8 @@ struct MediaGraphicTests {
         project.settings.frameDuration = MediaTime(Self.film)
         try project.validate()
         let preview = try await MediaPreview.build(root: root, project: project)
-        let (before, lit, across) = (try await Picture(preview.displayFrame(at: frame(19))), try await Picture(preview.displayFrame(at: frame(23))),
-                                     try await Picture(preview.displayFrame(at: frame(24))))
+        let (before, lit, across) = (try await Self.read(preview.displayFrame(at: frame(19))), try await Self.read(preview.displayFrame(at: frame(23))),
+                                     try await Self.read(preview.displayFrame(at: frame(24))))
         #expect(lit.bytes == across.bytes)
         var changed = Set<Int>(), moved = 0
         for y in 0..<720 { for x in 0..<1280 {
@@ -355,6 +381,19 @@ struct MediaGraphicTests {
         #expect(shot.generationFingerprint != before)
         shot.generation?.voice = nil
         #expect(shot.generationFingerprint == before)
+    }
+
+    @Test func theApprovedBatchCarriesTheClipAndVoiceOfTheRun() throws {
+        var shot = MediaShot(id: "a", title: "A", duration: frame(168))
+        shot.generation = MediaGeneration(provider: "Acme", model: "lips")
+        shot.generation?.base = MediaInput(path: "dance.mp4", inPoint: frame(9))
+        shot.generation?.voice = MediaInput(path: "voice.wav")
+        let data = try MediaBatch(reviews: [], generations: [MediaRun(shot, cutID: "")]).packet(projectID: "demo").document
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let run = try #require((json["generations"] as? [[String: Any]])?.first)
+        #expect((run["base"] as? [String: Any])?["path"] as? String == "dance.mp4")
+        #expect((run["base"] as? [String: Any])?["inPoint"] != nil && run["duration"] != nil)
+        #expect((run["voice"] as? [String: Any])?["path"] as? String == "voice.wav")
     }
 
     @Test func aFinishedRunWithoutARecordGetsOneBeforeTheNext() throws {
