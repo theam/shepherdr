@@ -310,7 +310,8 @@ private actor MockTerminalClient: HerdrTerminalClient {
         store.scroll(up: true, lines: 3)
         store.scroll(up: true, lines: 4)
         await client.scrolled(to: 7)
-        try await wait { store.linesBack == 7 }
+        // Scrolls reach Herdr in their own task, so wait for both before checking them.
+        try await wait { store.linesBack == 7 && controller.scrolls.count == 3 }
         #expect(controller.scrolls == ["down 500", "up 3", "up 4"])
         // Herdr returns to the latest output on input.
         store.send(.bytes(Data("x".utf8)))
