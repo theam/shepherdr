@@ -1,15 +1,21 @@
 Native macOS console for herding your coding agents across your Herdr machines: one prioritized queue, the real terminal of every session, a browser per session, and a notification when it's your turn.
 
-### What's new in 0.12.2
+### What's new in 0.12.3
 
-From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from an earlier version? [0.12.1](https://github.com/theam/shepherdr/releases/tag/v0.12.1) added the storyboard’s **Queue** and **Ask Agent to Prepare**, and [0.12.0](https://github.com/theam/shepherdr/releases/tag/v0.12.0) gave Slopcore Mode one **Storyboard** panel.
+From 0.8.7 on, Shepherdr offers this version itself, at the foot of the sidebar. Coming from an earlier version? [0.12.2](https://github.com/theam/shepherdr/releases/tag/v0.12.2) added side-by-side comparison, and [0.12.1](https://github.com/theam/shepherdr/releases/tag/v0.12.1) the storyboard’s **Queue** and **Ask Agent to Prepare**.
 
-- **Compare side by side.** The two-pane button beside **Original** puts a second picture or clip next to what you are watching: the previous or next scene, any other scene, another take, a previous edit or a file. **Compare with** in a scene’s menu, **Compare** in **Previous edits** and the **B** buttons in **Takes** and **Library** do the same.
-- **Check continuity.** Two consecutive scenes open where they meet, with the last frame of the first beside the first frame of the second. **Cut** returns to that point, and **Starts** puts both at their first frame.
-- **Move B with A, or on its own.** B has its own playhead and frame steps. With the link on, both sides keep their distance as you move. **Swap** exchanges them.
-- **Inspect media without an agent.** **File → Inspect Media…** opens a temporary viewer, with side-by-side comparisons, for any file or folder.
+- **Lip sync and model options for each scene.** The **Lip sync** switch belongs to the scene, so it stays when you change models. Resolution, clip length, sound and any other option the agent reports for the model appear under **Generate**, and the price follows them. A combination without a reported price shows **price unknown**. The agent can propose all of it, and an approval covers it: changing any of them asks again.
+- **Generated clips are tasks.** An approved run appears in **Queue** and comes back under **To validate**, to accept or reject like a review. Until it runs, the scene shows **Queued to generate** instead of **Generate**, with a way to withdraw it.
+- **Change a clip with a review.** A scene with a clip no longer shows **Generate**. Write a review of what you want changed: the agent fixes the clip or proposes another run, which waits in **Queue** as **New run to approve**. **Generated clips** keeps every clip of the scene with its model, options, price and prompt.
+- **Agent · free-form edit.** A new method for clips that need no model or render, such as two takes put together with a chroma key. The prompt describes the edit, and the agent makes it with its own tools, without spending.
+- **Batches as short messages.** The agent’s conversation shows **New batch of tasks is ready in the storyboard**, with what it holds and a code. The tasks are in `storyboard/batches/CODE.json`, and the code approves exactly that file: a changed file is refused, and a finished run is never repeated.
 
-The comparison shows the files themselves, without the cut’s captions and effects, so a scene with only a card has no picture to compare. Agent tools stay at version 14. See [Compare side by side](https://github.com/theam/shepherdr/blob/v0.12.2/docs/MEDIA.md#compare-side-by-side) for the details.
+**Update the agent tools to version 15** in **Settings → Agents**, then press the arrow under **Generate** to refresh the models: lists from earlier versions don’t have lip sync, options or their prices. See [Generate a scene](https://github.com/theam/shepherdr/blob/v0.12.3/docs/MEDIA.md#generate-a-scene) for the details.
+
+### Fixed
+
+- A long prompt scrolls in its own field, also while it is with the agent. Before, the wheel moved the whole panel.
+- Agents leave alone the reviews you haven’t sent yet. Before, nothing told them to, although reviews are saved in the storyboard before **Send**.
 
 ### Download and install
 
