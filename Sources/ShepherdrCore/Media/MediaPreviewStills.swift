@@ -5,13 +5,12 @@ import CoreText
 /// A separate picture track covers this strip whenever a real clip is playing.
 struct PreviewStill: Sendable {
     static let size = CGSize(width: 1280, height: 720)
-    static let frameDuration = CMTime(value: 1, timescale: 30)
     let range: CMTimeRange
     let label: String
     let image: URL?
     let card: String?
 
-    static func write(_ stills: [Self], until end: CMTime, to url: URL) async throws -> [Self] {
+    static func write(_ stills: [Self], until end: CMTime, frame: CMTime, to url: URL) async throws -> [Self] {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Tag the source as well as the composition. On macOS 15 the MP4
         // exporter can inherit an untagged JPEG track's NTSC interpretation.
@@ -23,9 +22,9 @@ struct PreviewStill: Sendable {
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ]
         ])
-        // A multiple of 30 keeps the last sample on the output grid. At 24,000 ticks/s
-        // even a single 24-hour hold fits the writer's sample-duration field.
-        writer.movieTimeScale = 24_000
+        // A multiple of the frame rate keeps the last sample on the output grid. At 30,000
+        // ticks/s even a single 24-hour hold fits the writer's sample-duration field.
+        writer.movieTimeScale = frame.value == 1 ? 24_000 : frame.timescale
         input.mediaTimeScale = writer.movieTimeScale
         let pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
@@ -67,7 +66,7 @@ struct PreviewStill: Sendable {
             if index == stills.count - 1 {
                 // AVAssetExportSession can stop one frame after the last source timestamp,
                 // cutting a long final hold short. Repeat its pixels at the last output frame.
-                let last = end - frameDuration
+                let last = end - frame
                 if last > start { try await append(buffer, at: last) }
                 try await append(buffer, at: end)
             }

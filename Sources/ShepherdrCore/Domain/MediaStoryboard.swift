@@ -81,9 +81,16 @@ public struct MediaGeneration: Codable, Hashable, Sendable {
     public var estimate: String?
     /// What else the model lets you choose, such as resolution, by the ID the agent reported.
     public var options: [String: String]?
+    /// What the run starts from: the clip or picture it changes, and the voice its lips follow.
+    public var base: MediaInput?
+    public var voice: MediaInput?
     public var sent: String?
     public var done: String?
     public var problem: String?
+    /// One per run that was sent. The scenes of a divided one share it, and with it a single charge.
+    public var process: String?
+    /// Where this scene starts in the clip of its run, when it was divided meanwhile.
+    public var offset: MediaTime?
 
     public init(provider: String, model: String? = nil, prompt: String? = nil, estimate: String? = nil,
                 options: [String: String]? = nil) {
@@ -101,9 +108,22 @@ public struct MediaGeneration: Codable, Hashable, Sendable {
         prompt = try c.decodeIfPresent(String.self, forKey: .prompt)
         estimate = try c.decodeIfPresent(String.self, forKey: .estimate)
         options = try c.decodeIfPresent([String: LooseText].self, forKey: .options)?.mapValues(\.text)
+        base = try c.decodeIfPresent(MediaInput.self, forKey: .base)
+        voice = try c.decodeIfPresent(MediaInput.self, forKey: .voice)
         sent = try c.decodeIfPresent(String.self, forKey: .sent)
         done = try c.decodeIfPresent(String.self, forKey: .done)
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
+        process = try c.decodeIfPresent(String.self, forKey: .process)
+        offset = try c.decodeIfPresent(MediaTime.self, forKey: .offset)
+    }
+
+    /// A new attempt, with its own ID and for this scene alone.
+    public mutating func markSent() {
+        sent = Date().ISO8601Format()
+        done = nil
+        problem = nil
+        process = UUID().uuidString
+        offset = nil
     }
 
     public var isAgent: Bool { provider == Self.agent }
@@ -116,14 +136,37 @@ public struct MediaGeneration: Codable, Hashable, Sendable {
     public var isProposal: Bool { sent == nil && done == nil && problem == nil }
 }
 
+/// A file that goes into a run, from the point where it starts being used.
+public struct MediaInput: Codable, Hashable, Sendable {
+    public let path: String
+    public let sha256: String?
+    public let inPoint: MediaTime?
+
+    public init(path: String, sha256: String? = nil, inPoint: MediaTime? = nil) {
+        self.path = path
+        self.sha256 = sha256
+        self.inPoint = inPoint
+    }
+
+    public var name: String { (path as NSString).lastPathComponent }
+    var isValid: Bool {
+        MediaFiles.isRelative(path) && MediaKind.detect(path) != nil && sha256?.isDigest != false && inPoint?.isValid != false
+    }
+}
+
 /// A clip that a run produced, and how. It stays when another clip replaces it in the cut.
 public struct MediaGenerated: Codable, Hashable, Sendable, Identifiable {
     public let id: String
     public let path: String
     public let generation: MediaGeneration
+    /// The run was asked for lip sync.
     public let lipSync: Bool?
+    /// The lips of this very clip follow the voice, as reported by whoever made it. Asking for
+    /// lip sync doesn't mean this clip has it.
+    public let lipSyncApplied: Bool?
 
-    public init(id: String = UUID().uuidString, path: String, generation: MediaGeneration, lipSync: Bool? = nil) {
+    public init(id: String = UUID().uuidString, path: String, generation: MediaGeneration, lipSync: Bool? = nil, lipSyncApplied: Bool? = nil) {
+        self.lipSyncApplied = lipSyncApplied
         self.id = id
         self.path = path
         self.generation = generation
@@ -135,6 +178,7 @@ public struct MediaGenerated: Codable, Hashable, Sendable, Identifiable {
         path = try c.decode(String.self, forKey: .path)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? path
         generation = try c.decode(MediaGeneration.self, forKey: .generation)
+        lipSyncApplied = try c.decodeIfPresent(Bool.self, forKey: .lipSyncApplied)
         lipSync = try c.decodeIfPresent(Bool.self, forKey: .lipSync)
     }
 }
@@ -322,14 +366,30 @@ extension MediaShot {
     public var generationFingerprint: String? {
         guard let generation else { return nil }
         struct Terms: Encodable { let scene, provider: String; let model, prompt, estimate: String?; let duration: MediaTime; let inputs: [String]
-            let lipSync: Bool?; let options: [String: String]? }
+            let lipSync: Bool?; let options: [String: String]?; let base, voice: MediaInput? }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let terms = Terms(scene: id, provider: generation.provider, model: generation.model, prompt: generation.prompt,
                           estimate: generation.estimate, duration: duration, inputs: (assets ?? []).map { "\($0.kind.rawValue) \($0.path)" },
-                          lipSync: lipSync == true ? true : nil, options: generation.options?.isEmpty == false ? generation.options : nil)
+                          lipSync: lipSync == true ? true : nil, options: generation.options?.isEmpty == false ? generation.options : nil,
+                          base: generation.base, voice: generation.voice)
         return (try? encoder.encode(terms)).map(MediaFiles.hash)
     }
+
+    /// Finished runs made before clips had a record live only in `generation`. Write the record
+    /// before another run takes that place, so it's never lost how the clip was made.
+    public mutating func keepFinishedRun() {
+        guard let run = generation, let sent = run.sent, run.done != nil else { return }
+        let clips = generations ?? []
+        guard !clips.contains(where: { $0.generation.sent == sent }) else { return }
+        let known = Set(clips.map(\.path)), free = takes.filter { !known.contains($0.path) }
+        let named = free.last { !$0.label.isEmpty && ($0.label == run.model || $0.label == run.provider) }
+        guard let take = named ?? free.first(where: { $0.id == selectedID }) else { return }
+        generations = [MediaGenerated(path: take.path, generation: run, lipSync: lipSync)] + clips
+    }
+
+    /// The record of the clip in the cut.
+    public var generatedSelection: MediaGenerated? { selected.flatMap { take in generations?.first { $0.path == take.path } } }
 
     public func owns(_ review: MediaReview) -> Bool {
         guard let target = review.shotID else { return false }
@@ -440,7 +500,9 @@ extension MediaProject {
               let plan = result.division(id, boundaries.count + 1) else {
             throw MediaProblem("Choose a scene and a point inside it.")
         }
-        let parent = result.shots[index]
+        var parent = result.shots[index]
+        // Still one run and one charge: every part waits for the same clip.
+        if parent.generation?.isRunning == true, parent.generation?.process == nil { parent.generation?.process = UUID().uuidString }
         let base = parent.splitBase ?? parent.code.lowercased()
         let lineage = (parent.ancestors ?? []) + [parent.id]
         let history = [MediaSceneVersion(parent)] + (parent.versions ?? [])
@@ -464,6 +526,13 @@ extension MediaProject {
             }
             for i in part.takes.indices where MediaKind.detect(part.takes[i].path) != .image {
                 part.takes[i].inPoint = MediaTime(part.takes[i].inPoint.cmTime + start)
+            }
+            if part.generation?.isRunning == true {
+                let offset = part.generation?.offset?.cmTime ?? .zero
+                part.generation?.offset = MediaTime(offset + start)
+            } else if !children.isEmpty, part.generation?.sent == nil {
+                // Approving a copy of the same proposal would pay for it twice.
+                part.generation = nil
             }
             children.append(part)
             start = stop.cmTime

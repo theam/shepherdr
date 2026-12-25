@@ -169,6 +169,13 @@ final class MediaPlayback {
     private(set) var building = false
     private(set) var cutProblem: String?
     private(set) var stale = false
+    /// The picture without graphics or captions, to compare. Only the view changes: reviews and
+    /// exports keep the complete cut.
+    var showsClean = false {
+        didSet { if showsClean != oldValue { applyClean() } }
+    }
+    /// One frame of the film on screen, or of a draft while there is none.
+    var cutFrame: CMTime { preview?.frameDuration ?? MediaClock.default.cmTime }
     private(set) var current = MediaTime.zero
     private(set) var playing = false
     private(set) var seeking = false
@@ -218,7 +225,7 @@ final class MediaPlayback {
 
     func goToStep(_ index: Int, playImmediately: Bool) {
         guard isCut, !stale, !building, steps.indices.contains(index) else { return }
-        let start = steps[index].start.cmTime.convertScale(MediaPreview.frameDuration.timescale, method: .roundTowardPositiveInfinity)
+        let start = MediaClock.snap(steps[index].start.cmTime, to: cutFrame, up: true)
         guard start < steps[index].end.cmTime else {
             playbackIssue = "This step has no preview frame. Extend its duration or use automatic advance."
             return
@@ -385,7 +392,7 @@ final class MediaPlayback {
     func stepB(_ frames: Int) {
         guard !isCut, frames != 0, let b, !b.loading, b.error == nil else { return }
         guard abs(frames) == 1, !playing, !seeking, !b.decoding, let shown = b.frame else {
-            let unit = b.kind == .audio ? CMTime(value: 1, timescale: 10) : MediaPreview.frameDuration
+            let unit = b.kind == .audio ? CMTime(value: 1, timescale: 10) : cutFrame
             moveB(to: MediaTime(comparisonTime.cmTime + CMTimeMultiply(unit, multiplier: Int32(clamping: frames))))
             return
         }
@@ -437,6 +444,7 @@ final class MediaPlayback {
                 if pictureOnly { setCutOutput(result) }
                 else { cutPlayer = AVPlayer(playerItem: result.item) }
                 preview = result
+                applyClean()
                 built = plan
                 building = false
                 stale = false
@@ -475,17 +483,16 @@ final class MediaPlayback {
         current = MediaTime(min(max(position.cmTime, .zero), duration.cmTime))
         frameTask?.cancel()
         if isCut, let cutPlayer {
-            // Snap the draft ruler to its 30 fps display grid. Source review always decodes
+            // Snap the draft ruler to its own frame grid. Source review always decodes
             // again on the original clock before allowing a mark.
             // A speaker cue can start between draft frames. Seek the player to the exact
             // boundary for audio, but inspect the first picture belonging to this step.
             let boundary = stepIndex.map { steps[$0].start }
             let requested = current
             if current.cmTime < duration.cmTime {
-                let rate = MediaPreview.frameDuration.timescale
-                let frame = current.cmTime.convertScale(rate, method: .roundTowardZero)
+                let frame = MediaClock.snap(current.cmTime, to: cutFrame)
                 if let boundary, frame < boundary.cmTime {
-                    current = MediaTime(boundary.cmTime.convertScale(rate, method: .roundTowardPositiveInfinity))
+                    current = MediaTime(MediaClock.snap(boundary.cmTime, to: cutFrame, up: true))
                 } else {
                     current = MediaTime(frame)
                 }
@@ -543,9 +550,9 @@ final class MediaPlayback {
             // A source decodes one neighbour at a time. A longer jump lands by time.
             guard canStep else { return }
             if abs(frames) == 1 { seek(current, step: frames, onArrival: arrived) }
-            else { seek(MediaTime(current.cmTime + CMTimeMultiply(MediaPreview.frameDuration, multiplier: Int32(clamping: frames))), onArrival: arrived) }
+            else { seek(MediaTime(current.cmTime + CMTimeMultiply(cutFrame, multiplier: Int32(clamping: frames))), onArrival: arrived) }
         } else {
-            let unit = isCut ? MediaPreview.frameDuration : CMTime(value: 1, timescale: 10)
+            let unit = isCut ? cutFrame : CMTime(value: 1, timescale: 10)
             var target = current.cmTime + CMTimeMultiply(unit, multiplier: Int32(clamping: frames))
             if isCut { target = min(target, duration.cmTime - unit) }
             seek(MediaTime(max(.zero, target)), onArrival: arrived)
@@ -609,6 +616,12 @@ final class MediaPlayback {
         }
         item.videoComposition = preview.item.videoComposition
         cutPlayer = AVPlayer(playerItem: item)
+        applyClean()
+    }
+
+    private func applyClean() {
+        guard let preview, let item = cutPlayer?.currentItem, let clean = preview.clean else { return }
+        item.videoComposition = showsClean ? clean : preview.complete
     }
 
     func toggleSound() {
@@ -720,8 +733,8 @@ final class MediaPlayback {
             } while loop && !Task.isCancelled
             if let stopTime, !Task.isCancelled {
                 // Freeze the last visible outgoing sample, not the incoming scene's first frame.
-                let after = stopTime.convertScale(MediaPreview.frameDuration.timescale, method: .roundTowardPositiveInfinity)
-                seek(MediaTime(max(.zero, after - MediaPreview.frameDuration)))
+                let after = MediaClock.snap(stopTime, to: cutFrame, up: true)
+                seek(MediaTime(max(.zero, after - cutFrame)))
                 holding = true
             } else if !Task.isCancelled {
                 seek(duration)

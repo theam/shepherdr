@@ -43,22 +43,26 @@ public struct MediaOverlay: Codable, Hashable, Sendable {
     public let position: MediaSettings.LyricPosition?
     public let effects: [MediaEffect]
     public let card: String?
+    /// IDs of the graphics on the frame, from the bottom to the top.
+    public let graphics: [String]?
 
-    public init?(lyric: MediaLyric?, position: MediaSettings.LyricPosition, effects: [MediaEffect], card: String?) {
-        guard lyric != nil || !effects.isEmpty || card != nil else { return nil }
+    public init?(lyric: MediaLyric?, position: MediaSettings.LyricPosition, effects: [MediaEffect], card: String?, graphics: [String] = []) {
+        guard lyric != nil || !effects.isEmpty || card != nil || !graphics.isEmpty else { return nil }
         self.lyric = lyric
         self.position = lyric == nil ? nil : position
         self.effects = effects
         self.card = card
+        self.graphics = graphics.isEmpty ? nil : graphics
     }
 
     var isValid: Bool {
+        guard graphics?.allSatisfy(\.isMediaID) != false else { return false }
         guard (card?.utf8.count ?? 0) <= 2_048, Set(effects).count == effects.count else { return false }
         if let lyric {
             return lyric.id.isMediaID && lyric.start.isValid && lyric.duration.isValid && lyric.duration.value > 0
                 && lyric.text.utf8.count <= 2_048 && position != nil
         }
-        return !effects.isEmpty || card != nil
+        return !effects.isEmpty || card != nil || graphics?.isEmpty == false
     }
 }
 
@@ -276,6 +280,10 @@ public struct MediaBatch: Sendable {
             let provider, model, prompt, estimate: String?
             let lipSync: Bool?
             let options: [String: String]?
+            /// The clip it starts from and the voice it follows, from their exact points.
+            let base, voice: MediaInput?
+            /// How long the scene was when approved. It can be divided before the agent reads this.
+            let duration: MediaTime?
             let inputs: [Input]?
         }
         struct Input: Encodable { let role, path: String }
@@ -311,7 +319,8 @@ public struct MediaBatch: Sendable {
             .init(reviews: run?.reviews.map(task), sceneID: shot.id, scene: shot.code,
                   provider: shot.generation?.provider, model: shot.generation?.model, prompt: shot.generation?.prompt,
                   estimate: run == nil ? nil : shot.generation?.estimate, lipSync: run == nil ? shot.lipSync : shot.lipSync ?? false,
-                  options: shot.generation?.options,
+                  options: shot.generation?.options, base: shot.generation?.base, voice: shot.generation?.voice,
+                  duration: run == nil ? nil : shot.duration,
                   inputs: run == nil ? nil : (shot.assets ?? []).map { .init(role: $0.kind.rawValue, path: $0.path) })
         }
         let encoder = JSONEncoder()

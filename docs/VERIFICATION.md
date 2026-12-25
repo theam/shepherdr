@@ -1,6 +1,21 @@
 # Verification
 
-## Lip sync and generation options (unreleased)
+## Graphics over the film (unreleased)
+
+Validated on 2026-12-25 on macOS 26.6 with synthetic Orbit media, ProRes 4444 movies made by the tests and by `ffmpeg`, and an invented provider.
+
+- **A phrase across a cut at 24 fps.** A graphic runs from frame 1013 up to 1106 over a cut at 1040. Tests read every frame from the preview, the paused picture and the exported MP4. They step one by one, jump back to 1039 and replace the take in the middle. Each frame shows the same moment of the graphic.
+- **Frame rates.** The same check passed at 23.976, 24, 25, 29.97, 30, 50 and 60 fps.
+- **Transparency and color.** Tests check straight alpha, order, opacity, keyframes and a movie of another shape. A midtone keeps its level with and without captions. Before, captions or effects brightened it. A movie from `ffmpeg` without an alpha mode tag also mixed correctly.
+- **Files.** A missing, changed, opaque or too short movie leaves the rest of the film playing, with a warning.
+- **Anchors.** A graphic moved with its line and its scene, including back with **Undo**. Without them it stayed in place with a warning, also when the change came from the agent.
+- **Words.** A word lit up only at its moment, and the pixels of the rest of the line stayed the same on both sides of a cut.
+- **One run for two scenes.** A 7-second scene split at [9,74) and [74,159) kept one process, its inputs and its history. One report filled both parts from the right frame. A storyboard from before clips had their own list kept its last run when another was prepared.
+- **Agent command.** `Tests/AgentTools/test.sh` checks each new command, the files it rejects, and that registering a graphic changes nothing else in the storyboard.
+- **Layouts.** Rendered the player with a graphic and a lit word, the clean picture, the graphics sheet, the settings, the safe areas and a proposal with a base clip and voice.
+- **Not checked by hand:** clicks in the real app, continuous playback watched by a person, an agent designing a graphic by itself, and a paid run.
+
+## Lip sync and generation options
 
 Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media and an invented provider.
 

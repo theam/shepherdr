@@ -104,7 +104,7 @@ public enum AgentTools {
       if [ -d "$2" ]; then present=yes; else present=no; fi
       if [ -f "$2/skills/shepherdr/SKILL.md" ]; then skill=yes; else skill=no; fi
       # Missing skills trigger automatic repairs. Older kits await the normal update policy.
-      if [ "$version" -ge 8 ] 2>/dev/null && [ "$version" -le 15 ]; then
+      if [ "$version" -ge 8 ] 2>/dev/null && [ "$version" -le 16 ]; then
         for name in \(firstStoryboardSkills); do
           [ -f "$2/skills/$name/SKILL.md" ] || skill=no
         done

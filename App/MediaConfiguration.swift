@@ -10,12 +10,14 @@ struct LyricRow: Identifiable {
     var start: String
     var until: String
     var text: String
+    var position: MediaSettings.LyricPosition?
 
     init(_ line: MediaLyric) {
         self.line = line
         start = line.start.clock
         until = MediaTime(line.end).clock
         text = line.text
+        position = line.position
     }
 
     func parsed() throws -> MediaLyric {
@@ -26,7 +28,9 @@ struct LyricRow: Identifiable {
             throw MediaProblem("Write a line at \(a.clock) or remove the empty row.")
         }
         let length = a == line.start && b.cmTime == line.end ? line.duration : MediaTime(b.cmTime - a.cmTime)
-        return MediaLyric(id: id, start: a, duration: length, text: text)
+        var next = MediaLyric(id: id, start: a, duration: length, text: text, words: line.words, position: position)
+        next.dropLostWords()
+        return next
     }
 }
 
@@ -70,6 +74,12 @@ struct MediaConfiguration: View {
                 Text("Keep the longer track").tag(MediaSettings.DurationPolicy.longest)
                 Text("Stop with the picture").tag(MediaSettings.DurationPolicy.picture)
             }
+            Picker("Frame rate", selection: Binding(get: { MediaClock.name(of: settings.frame) }, set: { name in
+                let frame = MediaClock.rates.first { $0.name == name }?.frame
+                settings.frameDuration = frame == MediaClock.default ? nil : frame
+            })) {
+                ForEach(MediaClock.rates, id: \.name) { Text("\($0.name) fps").tag($0.name) }
+            }.help("Of the film: preview, frame steps and export")
             if settings.durationPolicy == .longest {
                 Text("Extra music plays over black. Extra picture continues after the song.").foregroundStyle(Theme.dim)
             }
@@ -77,6 +87,8 @@ struct MediaConfiguration: View {
             HStack {
                 Text("LYRICS & CAPTIONS").font(Theme.mono(11, .bold)).foregroundStyle(Theme.cyan)
                 Spacer()
+                Toggle("Show", isOn: Binding(get: { settings.showsLyrics != false }, set: { settings.showsLyrics = $0 ? nil : false }))
+                    .toggleStyle(.switch).controlSize(.mini).tint(Theme.phosphor).help("Also decides whether an export has them")
                 Picker("Position", selection: $settings.lyricPosition) {
                     ForEach(MediaSettings.LyricPosition.allCases, id: \.self) { position in
                         Text(position.rawValue.capitalized).tag(position)
@@ -84,6 +96,7 @@ struct MediaConfiguration: View {
                 }.frame(width: 174)
             }
             Text("Enter start and end on the final cut in mm:ss.sss or ticks/scale. Lines may cross scenes.").foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
             lines
             if let problem { Text(problem).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true) }
             HStack {
@@ -116,6 +129,17 @@ struct MediaConfiguration: View {
                             Image(systemName: "arrow.right").foregroundStyle(Theme.dim)
                             TextField("End", text: $row.until).frame(width: 98)
                             TextField("On-screen line", text: $row.text).focused($focus, equals: row.id)
+                            if let words = row.line.words?.count {
+                                Image(systemName: "highlighter").foregroundStyle(Theme.amber).help("\(words) words light up at their moment")
+                            }
+                            Menu {
+                                Button("Where the others go") { row.position = nil }
+                                ForEach(MediaSettings.LyricPosition.allCases, id: \.self) { place in
+                                    Button(place.rawValue.capitalized) { row.position = place }
+                                }
+                            } label: { Image(systemName: "arrow.up.and.down.text.horizontal") }
+                                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                .help("Position of this line · \(row.position?.rawValue ?? "as the others")")
                             MediaIcon("minus.circle", "Remove this line") {
                                 let id = row.id
                                 rows.removeAll { $0.id == id }

@@ -98,7 +98,7 @@ done_test() { passed=$((passed + 1)); }
 setup version
 run version
 expect_status 0
-expect_output "shepherdr 15 (protocol 1)"
+expect_output "shepherdr 16 (protocol 1)"
 run help
 expect_output "shepherdr spawn [options]"
 expect_output "shepherdr storyboard new [--title NAME]"
@@ -426,6 +426,112 @@ PY
     expect_status 0
     run_outside storyboard generated s02 renders/run.mp4
     [ "$status" -ne 0 ] || problem "reported the same run twice"
+    # Another run keeps the record of one made before clips had their own.
+    python3 -I -S -B - "$board" <<'PY'
+import json, sys
+board = json.load(open(sys.argv[1]))
+two = board["scenes"][1]
+two.pop("generations")
+two["duration"] = {"value": 168, "timescale": 24}
+json.dump(board, open(sys.argv[1], "w"))
+PY
+    run_outside storyboard method s02 --prompt 'Dance' --lip-sync on --base renders/run.mp4 --base-start 9f
+    expect_status 0
+    run_outside storyboard fps 24
+    expect_status 0
+    # One run for a scene divided meanwhile: one report fills both parts.
+    python3 -I -S -B - "$board" <<'PY'
+import json, sys
+board = json.load(open(sys.argv[1]))
+two = board["scenes"][1]
+assert two["generations"][0]["path"] == "renders/run.mp4" and two["generation"]["prompt"] == "Dance", two
+assert two["generation"]["base"]["inPoint"] == {"value": 3, "timescale": 10}
+two["generation"].update(sent="2026-01-03T00:00:00Z", process="P1")
+json.dump(board, open(sys.argv[1], "w"))
+PY
+    run_outside storyboard split s02 74f-159f 9f-74f
+    [ "$status" -ne 0 ] || problem "split a scene out of order"
+    run_outside storyboard split s02 9f-74f 74f-159f
+    expect_status 0
+    expect_output "s02a, s02b"
+    run_outside storyboard generated s02 renders/run.mp4 --lip-sync applied
+    expect_status 0
+    run_outside storyboard generated s02b renders/run.mp4
+    [ "$status" -ne 0 ] || problem "reported a shared run twice"
+    python3 -I -S -B - "$board" <<'PY'
+import json, sys
+a, b = [s for s in json.load(open(sys.argv[1]))["scenes"] if (s.get("generation") or {}).get("process") == "P1"]
+for part, start, length in ((a, 9, 65), (b, 74, 85)):
+    clip, take = part["generations"][0], part["takes"][-1]
+    assert part["selectedID"] == take["id"]
+    assert take["inPoint"]["value"] * 24 == start * take["inPoint"]["timescale"], take
+    assert part["duration"]["value"] * 24 == length * part["duration"]["timescale"]
+    assert clip["generation"]["process"] == "P1" and clip["lipSyncApplied"] is True and len(part["generations"]) == 2
+assert a["generations"][0]["id"] == b["generations"][0]["id"]
+PY
+    # Graphics: a real header is enough, since nothing here decodes a frame.
+    python3 -I -S -B - "$project" <<'PY'
+import struct, sys
+def atom(kind, *parts):
+    data = b"".join(parts)
+    return struct.pack(">I4s", len(data) + 8, kind) + data
+def track(kind, entry, frames):
+    return atom(b"trak", atom(b"mdia", atom(b"mdhd", struct.pack(">IIIIII", 0, 0, 0, 24, frames, 0)), atom(b"hdlr", struct.pack(">II4s", 0, 0, kind)),
+        atom(b"minf", atom(b"stbl", atom(b"stsd", struct.pack(">II", 0, 1), entry), atom(b"stts", struct.pack(">IIII", 0, 1, frames, 1))))))
+def picture(codec, depth):
+    return struct.pack(">I4s", 86, codec) + b"\0" * 24 + struct.pack(">HH", 1280, 720) + b"\0" * 46 + struct.pack(">Hh", depth, -1)
+def movie(name, *tracks):
+    open(f"{sys.argv[1]}/{name}.mov", "wb").write(atom(b"ftyp", b"qt  ") + atom(b"mdat", b"12345678") + atom(b"moov", *tracks))
+movie("phrase1", track(b"vide", picture(b"ap4h", 32), 93))
+movie("phrase2", track(b"vide", picture(b"ap4h", 32), 100))
+movie("opaque", track(b"vide", picture(b"ap4h", 24), 93))
+movie("plain", track(b"vide", picture(b"apcn", 24), 93))
+movie("loud", track(b"vide", picture(b"ap4h", 32), 93), track(b"soun", b"\0" * 90, 93))
+open(sys.argv[1] + "/broken.mov", "wb").write(b"\0\0\0\7moov")
+PY
+    cp "$board" "$home/before-graphic"
+    for bad in opaque plain loud broken missing; do
+        run_outside storyboard graphic phrase "$bad.mov"
+        [ "$status" -ne 0 ] || problem "registered $bad.mov"
+    done
+    run_outside storyboard check-graphic phrase1.mov
+    expect_status 0
+    expect_output '"frames": 93'
+    cmp -s "$board" "$home/before-graphic" || problem "a rejected graphic changed the storyboard"
+    run_outside storyboard graphic phrase phrase1.mov --start 1013f --end 1200f
+    [ "$status" -ne 0 ] || problem "registered a graphic longer than its movie"
+    run_outside storyboard graphic phrase phrase1.mov --start 1013f --end 1106f --keyframes '[{"at":"0","opacity":0},{"at":"6f","opacity":1}]'
+    expect_status 0
+    expect_output "from frame 1013 up to 1106"
+    run_outside storyboard graphic phrase phrase2.mov --opacity 0.5 --anchor scene:s02b
+    expect_status 0
+    run_outside storyboard graphic phrase --keyframes '[{"at":"0","run":"rm"}]'
+    [ "$status" -ne 0 ] || problem "accepted an unknown keyframe field"
+    run_outside storyboard graphics
+    expect_status 0
+    expect_output '"startFrame": 1013.0'
+    expect_output 'phrase1.mov'
+    python3 -I -S -B - "$board" "$home/before-graphic" <<'PY'
+import json, sys
+after, before = (json.load(open(name)) for name in sys.argv[1:])
+item = after.pop("graphics")[0]
+# Not a take, a selection, an approval or a run.
+assert after == before
+assert item["path"] == "phrase2.mov" and [v["path"] for v in item["versions"]] == ["phrase1.mov"] and item["anchor"]["kind"] == "scene"
+after["lyrics"] = [{"id": "l", "start": {"value": 1013, "timescale": 24}, "duration": {"value": 93, "timescale": 24}, "text": "Here comes the light"}]
+after["graphics"] = [item]
+json.dump(after, open(sys.argv[1], "w"))
+PY
+    run_outside storyboard words l moon=1040f-1050f
+    [ "$status" -ne 0 ] || problem "marked a word the line lacks"
+    run_outside storyboard words l light=1040f-1200f
+    [ "$status" -ne 0 ] || problem "lit a word after its line"
+    run_outside storyboard words l light=1040f-1050f --position top
+    expect_status 0
+    grep -q '"position": "top"' "$board" || problem "didn't move the line"
+    run_outside storyboard graphic phrase --remove
+    expect_status 0
+    ! grep -q '"graphics"' "$board" || problem "left the graphic"
     [ ! -s "$log" ] || problem "storyboard contacted Herdr"
     expect_no_letter
     done_test

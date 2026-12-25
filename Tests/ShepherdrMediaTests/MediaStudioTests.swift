@@ -1577,8 +1577,143 @@ extension MediaStudioTests {
         try await wait { viewer.canInspectCut }
         for _ in 0..<12 { viewer.step(frames: 1) }
         viewer.step(frames: -2)
-        try await wait { !viewer.seeking && viewer.current.cmTime == CMTimeMultiply(MediaPreview.frameDuration, multiplier: 10) }
+        try await wait { !viewer.seeking && viewer.current.cmTime == CMTimeMultiply(MediaClock.default.cmTime, multiplier: 10) }
         viewer.step(frames: -500)
         try await wait { !viewer.seeking && viewer.current.value == 0 }
+    }
+
+    /// A white picture with an even alpha, in ProRes 4444.
+    private func graphic(_ name: String, in root: URL, frames: Int = 24) async throws {
+        let writer = try AVAssetWriter(outputURL: root.appendingPathComponent(name), fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.proRes4444, AVVideoWidthKey: 320, AVVideoHeightKey: 180])
+        let pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 180])
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<frames {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(1)) }
+            var made: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, try #require(pixels.pixelBufferPool), &made)
+            let buffer = try #require(made)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer), 200, CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            try #require(pixels.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 24)))
+        }
+        writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: 24))
+        input.markAsFinished()
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+    }
+
+    @Test func aGraphicFollowsTheFilmWithItsOwnSwitchUndoAndCleanView() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try await graphic("phrase.mov", in: root)
+        var project = MediaProject(shots: [MediaShot(id: "a", title: "A", duration: MediaTime(value: 24, timescale: 24)),
+                                           MediaShot(id: "b", title: "B", duration: MediaTime(value: 24, timescale: 24))],
+                                   lyrics: [MediaLyric(id: "l", start: .zero, duration: MediaTime(value: 40, timescale: 24), text: "Una frase")])
+        project.settings.frameDuration = MediaTime(value: 1, timescale: 24)
+        _ = try await MediaRepository(root: root).save(project, replacing: nil)
+        let studio = MediaStudio(), viewer = studio.playback
+        defer { viewer.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        var item = try await MediaGraphic.load("phrase.mov", in: root, at: MediaTime(value: 13, timescale: 24))
+        #expect(item.duration.cmTime == CMTime(value: 24, timescale: 24) && item.sha256 != nil)
+        item.anchor = MediaAnchor(kind: .scene, id: "b", offset: MediaTime(value: -11, timescale: 24))
+        try studio.configure(studio.project.settings, lyrics: studio.project.lyrics, graphics: [item])
+        studio.showCut(at: MediaTime(value: 23, timescale: 24))
+        try await wait { viewer.canInspectCut }
+        // One notch is one frame of the film, across the cut and back.
+        viewer.step(frames: 1)
+        try await wait { !viewer.seeking && viewer.current.cmTime == CMTime(value: 24, timescale: 24) }
+        viewer.step(frames: -1)
+        try await wait { !viewer.seeking && viewer.current.cmTime == CMTime(value: 23, timescale: 24) }
+        // The clean view belongs to the screen: the same cut, and a review never carries it.
+        let built = viewer.preview
+        viewer.showsClean = true
+        func stretches() -> Int? { viewer.player?.currentItem?.videoComposition?.instructions.count }
+        #expect(viewer.preview === built && stretches() == 2)
+        studio.reviewHere()
+        await studio.waitForJob()
+        #expect(!viewer.showsClean && stretches() == built?.complete.instructions.count && stretches() != 2)
+        #expect(studio.noteDraft?.overlay?.graphics == [item.id])
+        studio.noteDraft = nil
+
+        // Separate switches, both in the document.
+        studio.show(graphics: false)
+        #expect(studio.project.cut.graphics == nil && !studio.project.cut.lyrics.isEmpty)
+        studio.show(graphics: true, lyrics: false)
+        #expect(studio.project.cut.graphics?.count == 1 && studio.project.cut.lyrics.isEmpty)
+        studio.show(lyrics: true)
+
+        // It moves with its scene. Without the scene it stays, and says so.
+        studio.move("b", to: 0)
+        #expect(studio.project.placedGraphics[0].start.seconds == -11.0 / 24)
+        studio.undo()
+        #expect(studio.project.placedGraphics[0].start.cmTime == CMTime(value: 13, timescale: 24))
+        studio.remove("b")
+        #expect(studio.project.placedGraphics[0].start.cmTime == CMTime(value: 13, timescale: 24))
+        #expect(studio.warnings.contains { $0.contains("lost the scene") })
+        studio.undo()
+        #expect(studio.project.lostAnchors.isEmpty)
+        try studio.configure(studio.project.settings, lyrics: studio.project.lyrics, graphics: [])
+        studio.undo()
+        #expect(studio.project.graphics.count == 1)
+    }
+
+    @Test func anAgentThatRemovesTheAnchoredLineLeavesTheGraphicInPlace() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var project = MediaProject(shots: [MediaShot(id: "a", title: "A", duration: MediaTime(seconds: 9))],
+                                   lyrics: [MediaLyric(id: "l", start: MediaTime(seconds: 4), duration: MediaTime(seconds: 1), text: "Hola")])
+        project.graphics = [MediaGraphic(id: "g", path: "g.mov", start: .zero, duration: MediaTime(seconds: 1), anchor: .init(kind: .lyric, id: "l"))]
+        let repo = MediaRepository(root: root)
+        let first = try await repo.save(project, replacing: nil)
+        let studio = MediaStudio()
+        defer { studio.playback.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        var next = project
+        next.lyrics = []
+        let monitor = Task { await studio.monitor() }
+        defer { monitor.cancel() }
+        _ = try await repo.save(next, replacing: first)
+        try await wait { studio.project.lyrics.isEmpty && !studio.isDirty }
+        #expect(studio.project.graphics[0].start.seconds == 4)
+        #expect(try await repo.read()?.project.graphics[0].start.seconds == 4)
+    }
+
+    @Test func theSettingsKeepTheWordsAndPlaceOfALine() throws {
+        let line = MediaLyric(id: "l", start: .zero, duration: MediaTime(seconds: 4), text: "mira la luz", words: [
+            MediaWord(text: "mira", start: .zero, duration: MediaTime(seconds: 1)), MediaWord(text: "luz", start: MediaTime(seconds: 2), duration: MediaTime(seconds: 1))
+        ], position: .top)
+        var row = LyricRow(line)
+        #expect(try row.parsed() == line)
+        row.text = "mira el sol"
+        #expect(try row.parsed().words?.map(\.text) == ["mira"])
+    }
+
+    @Test func anotherRunNeverErasesHowAnOlderClipWasMade() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let take = MediaTake(path: "run.mp4", label: "v3")
+        var shot = MediaShot(id: "a", title: "A", takes: [take], selectedID: take.id)
+        shot.generation = MediaGeneration(provider: "Acme", model: "v3", prompt: "Rain")
+        shot.generation?.sent = "2026-12-20T10:00:00Z"
+        shot.generation?.done = "2026-12-20T10:05:00Z"
+        _ = try await MediaRepository(root: root).save(MediaProject(shots: [shot]), replacing: nil)
+        let studio = MediaStudio()
+        defer { studio.playback.reset() }
+        studio.open(root)
+        await studio.waitForJob()
+        studio.chooseModel("Acme", model: .init(id: "v4"), prompt: "Snow", for: "a")
+        #expect(studio.project.shots[0].generations?.map(\.path) == ["run.mp4"])
+        #expect(studio.project.shots[0].generations?[0].generation.prompt == "Rain")
+        #expect(studio.project.shots[0].generation?.prompt == "Snow")
+        studio.setGeneration(nil, for: "a")
+        #expect(studio.project.shots[0].generations?.count == 1)
     }
 }

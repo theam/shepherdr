@@ -39,7 +39,7 @@ extension MediaPreview {
         for (i, step) in steps.enumerated() {
             try Task.checkCancellation()
             let range = CMTimeRange(start: step.start.cmTime, end: step.end.cmTime)
-            guard range.duration >= Self.frameDuration else {
+            guard range.duration >= frameDuration else {
                 throw MediaProblem("Step \(i + 1) is shorter than one draft frame. Extend it or use automatic advance.")
             }
             progress(i + 1, steps.count)
@@ -50,7 +50,7 @@ extension MediaPreview {
             let section = project.section(scenes: Array(project.shots[first..<last]), start: step.start,
                                           end: step.end, includeTail: step.end.cmTime > timeline.duration.cmTime)
             let piece = try await Self.build(root: root, project: section)
-            guard abs(piece.duration.seconds - range.duration.seconds) < Self.frameDuration.seconds else {
+            guard abs(piece.duration.seconds - range.duration.seconds) < frameDuration.seconds else {
                 throw MediaProblem("The inputs to step \(i + 1) changed during export.")
             }
             try await piece.export(to: media.appendingPathComponent("\(i + 1).mp4"))

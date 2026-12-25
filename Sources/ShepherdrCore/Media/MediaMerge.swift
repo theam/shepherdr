@@ -160,6 +160,7 @@ public struct MediaDifference: Sendable, Equatable {
         var other = [String]()
         if old.soundtrack != new.soundtrack { other.append("soundtrack") }
         if old.lyrics != new.lyrics { other.append("captions") }
+        if old.graphics != new.graphics { other.append("graphics") }
         if old.settings != new.settings { other.append("settings") }
         if old.reviews != new.reviews { other.append("reviews") }
         self.other = other

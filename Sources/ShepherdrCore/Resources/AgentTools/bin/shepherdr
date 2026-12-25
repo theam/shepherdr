@@ -736,10 +736,21 @@ Usage:
                                        Add a take to the cut, or a concept, frame, reference or source
   shepherdr storyboard method SCENE [--provider NAME] [--model ID] [--prompt TEXT] [--estimate COST]
                                        [--option ID=VALUE]... [--lip-sync on|off]
+                                       [--base FILE [--base-start TIME]] [--voice FILE [--voice-start TIME]]
                                        [--review ID --message WHY]
   shepherdr storyboard prepared SCENE --message TEXT | --failed WHY
-  shepherdr storyboard generated SCENE FILE | --failed WHY
+  shepherdr storyboard generated SCENE FILE [--lip-sync applied|not-applied] | --failed WHY
   shepherdr storyboard providers       Propose, report and list generations (never approves spending)
+  shepherdr storyboard split SCENE START-END START-END...
+                                       Divide a scene. A run under way stays one and fills every part
+  shepherdr storyboard fps RATE        Frame rate of the film, such as 24
+  shepherdr storyboard graphics        The graphics over the film, as JSON, and what is wrong in each
+  shepherdr storyboard check-graphic FILE
+  shepherdr storyboard graphic ID [FILE] [--start TIME] [--end TIME] [--anchor lyric:ID|scene:ID|none]
+                                       [--layer N] [--opacity N] [--keyframes JSON] [--hide|--show|--remove]
+                                       Register or change a ProRes 4444 movie with transparency
+  shepherdr storyboard words LINE WORD=START-END... [--position top|center|bottom]
+                                       Light up words of a lyric. TIME is 42.5, 1013/24 or 1013f
   shepherdr skill [NAME]               Print shepherdr, shepherdr-storyboard-new,
                                        shepherdr-storyboard-import or shepherdr-storyboard-review
   shepherdr version

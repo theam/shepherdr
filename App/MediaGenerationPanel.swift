@@ -135,7 +135,7 @@ struct MediaGenerationPanel: View {
     @ViewBuilder private var choices: some View {
         let item = studio.generationModel(of: shot)
         Toggle(isOn: Binding(get: { shot.lipSync == true }, set: { studio.setLipSync($0, for: shot.id) })) {
-            Label("Lip sync", systemImage: "mouth").foregroundStyle(shot.lipSync == true ? Theme.phosphor : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
+            Label(shot.lipSync == true ? "Lip sync proposed" : "Lip sync", systemImage: "mouth").foregroundStyle(shot.lipSync == true ? Theme.phosphor : Theme.text).frame(maxWidth: .infinity, alignment: .leading)
         }
         .toggleStyle(.switch).controlSize(.mini).tint(Theme.phosphor)
         .help("Someone speaks on camera and their lips must follow the voice. It can change the price.")
@@ -146,10 +146,12 @@ struct MediaGenerationPanel: View {
             } else if let generation, !generation.isLocal, item?.lipSync == nil {
                 note("The agent hasn’t said whether this model does lip sync.")
             }
-            if !(shot.assets ?? []).contains(where: { MediaKind.detect($0.path) == .audio }) {
+            if generation?.voice == nil, !(shot.assets ?? []).contains(where: { MediaKind.detect($0.path) == .audio }) {
                 note("Link the voice under References, so the model can follow it.")
             }
         }
+        if let base = generation?.base { note("Starts from \(base.name)\(base.at)") }
+        if let voice = generation?.voice { note("Voice · \(voice.name)\(voice.at)") }
         if let generation {
             let options = item?.options ?? []
             ForEach(options) { option in
