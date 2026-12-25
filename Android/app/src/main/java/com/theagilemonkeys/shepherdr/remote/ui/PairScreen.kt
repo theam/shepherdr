@@ -5,8 +5,8 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,7 +97,20 @@ fun PairScreen(client: RelayClient, onPaired: (() -> Unit)? = null) {
                 leading = { Icon(Icons.Filled.ContentPaste, contentDescription = null, tint = Theme.phosphor, modifier = Modifier.size(18.dp)) },
             )
         }
-        Spacer(Modifier.size(1.dp))
+        // Only where the app starts: whoever pairs another Mac already has one.
+        if (onPaired == null) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("No Mac at hand? Look around with made-up sessions.", style = Theme.mono(12f), color = Theme.faint)
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    TextButton(onClick = { client.startDemo() }, contentPadding = PaddingValues(0.dp)) {
+                        Text("Try the Demo", style = Theme.mono(13f), color = Theme.phosphor)
+                    }
+                    TextButton(onClick = { openPrivacyPolicy(context) }, contentPadding = PaddingValues(0.dp)) {
+                        Text("Privacy Policy", style = Theme.mono(13f), color = Theme.dim)
+                    }
+                }
+            }
+        }
     }
 }
 

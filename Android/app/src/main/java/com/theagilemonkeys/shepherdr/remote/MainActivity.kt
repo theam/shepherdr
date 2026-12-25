@@ -36,7 +36,8 @@ class MainActivity : ComponentActivity() {
     /**
      * Links, and launch extras for tests on an emulator, where nobody taps:
      * `--es pairInvite <link>` pairs, `--es openSession <machine>/<terminal>` opens that session once
-     * the queue shows it, `--ez openCompass true` opens Compass, `--ez herdStart true` starts a game.
+     * the queue shows it, `--ez openCompass true` opens Compass, `--ez herdStart true` starts a game,
+     * and `--ez demo true` shows the demo when no Mac is paired.
      */
     private fun handle(intent: Intent?) {
         intent ?: return
@@ -49,6 +50,7 @@ class MainActivity : ComponentActivity() {
         intent.getStringExtra("pairInvite")?.let { link ->
             if (client.mac == null) PairingInvite.parse(link)?.let { client.pair(it) }
         }
+        if (intent.getBooleanExtra("demo", false) && client.mac == null) client.startDemo()
         intent.getStringExtra("openSession")?.let { open ->
             val slash = open.indexOf('/')
             if (slash > 0) client.pendingSession = RemoteSessionID(open.substring(0, slash), open.substring(slash + 1))

@@ -1,0 +1,19 @@
+Shepherdr Remote is the companion of Shepherdr, the open source Mac app that keeps your coding agents in one queue. See which session needs you, read its terminal and answer it, wherever you are.
+
+YOU NEED
+• A Mac with Shepherdr, free at github.com/theam/shepherdr
+• Tailscale on the Mac and on the phone, so that one reaches the other
+No Mac at hand? Tap "Try the Demo" to look around with made-up sessions.
+
+WHAT YOU CAN DO
+• Follow the queue live: who needs you, who is working, who is done and who waits for whom, on every machine your Mac sees.
+• Open any session's terminal, fitted to your phone, with the keys a phone lacks: Esc, Tab, arrows, ^C and more.
+• Send prompts, typed or dictated.
+• Check each session's pull requests, issues and links.
+• Read Compass's page of your day, and ask for a new one.
+• Play herd mode: your stopped sessions are sheep astray, and getting them back to work scores.
+
+STRAIGHT TO YOUR MAC
+The app talks to your Mac, not to a server of ours. The connection uses TLS 1.3, and your phone accepts only the Mac you paired with. There are no accounts and no ads.
+
+Shepherdr is open source, under the MIT license, by The Agile Monkeys.
