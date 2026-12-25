@@ -175,9 +175,20 @@ struct AgentToolsTests {
         var note = MediaReview(text: "Más cálido", shotID: shot.id, source: nil, time: .zero, cutTime: .zero, cutID: project.cut.id,
                                sceneNumber: shot.code, sceneTime: .zero, view: .scene)
         note.markSent()
-        project.reviews = [note]
+        let run = MediaRun(shot, cutID: project.cut.id)
+        var task = run.reviews[0]
+        task.markSent()
+        project.reviews = [note, task]
         let repository = MediaRepository(root: home.url)
         _ = try await repository.save(project, replacing: nil)
+        let packet = try MediaBatch(reviews: [note], generations: [run]).packet(projectID: project.id)
+        try await repository.publish(packet)
+        func open() throws -> Int? {
+            let result = try home.shepherdr(["storyboard", "batch", packet.code])
+            #expect(result.status == 0, "\(result.err)")
+            return try (JSONSerialization.jsonObject(with: result.data) as? [String: Any])?["open"] as? Int
+        }
+        #expect(try open() == 2)
         let read = try home.shepherdr(["storyboard", "reviews", note.id])
         #expect(read.status == 0 && String(decoding: read.data, as: UTF8.self).contains("Más cálido"), "\(read.err)")
         for command in [["generated", "one", "new.png"], ["asset", "one", "rig.blend", "--role", "source"],
@@ -189,6 +200,8 @@ struct AgentToolsTests {
         #expect(disk.reviews.first?.stage == .done && disk.reviews.first?.replies.first?.candidate?.path == "new.png")
         #expect(disk.shots.first?.selected?.path == "new.png" && disk.shots.first?.versions?.first?.take?.path == "old.png")
         #expect(disk.shots.first?.concept?.path == "old.png" && disk.shots.first?.assets(.source).count == 1)
+        #expect(try open() == 0)
+        #expect(disk.reviews.last?.stage == .done && disk.shots.first?.generations?.map(\.path) == ["new.png"] && disk.shots.first?.hasClip == true)
         #expect(disk.shots.first?.generation?.done != nil && disk.shots.first?.generation?.isRunning == false)
     }
 
@@ -301,7 +314,7 @@ struct AgentToolsTests {
     /// fingerprint here: after bumping it, add the new one this test prints.
     @Test func changingTheToolsTakesANewVersion() throws {
         // 3, with `shepherdr run`, only reached test builds; 4 replaces it on their machines.
-        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925", 13: "5b1c9be95e64d963", 14: "47acc9dc318b632c", 15: "9ec60dc7915f8ac5"]
+        let fingerprints = [1: "421ecfaa5c879c75", 2: "6e89f6a3e43a9be2", 4: "7ced138f11461d6a", 5: "67acf304fec8b032", 6: "027e4c8846175811", 7: "42055f0cd072c166", 8: "bffa8e63d46bc29e", 9: "e2e293ce906b7326", 10: "e8e0fc825c1ffe8f", 11: "3316778862281f3e", 12: "e9bdbb0d21f48925", 13: "5b1c9be95e64d963", 14: "47acc9dc318b632c", 15: "8c6ab558f1bb93bf"]
         let kit = try AgentTools.bundled()
         var hash = SHA256()
         for path in kit.files.keys.sorted() where path != "VERSION" {

@@ -64,6 +64,16 @@ struct MediaStudioTests {
         try AVAudioFile(forWriting: root.appendingPathComponent("song.wav"), settings: format.settings).write(from: buffer)
     }
 
+    /// What the message points at, once checked against its code.
+    private func batch(_ message: String?, in root: URL) throws -> String {
+        let text = try #require(message)
+        let start = try #require(text.range(of: "storyboard batch ")).upperBound
+        let code = String(text[start...].prefix(16))
+        let data = try Data(contentsOf: root.appendingPathComponent("storyboard/batches/\(code).json"))
+        #expect(MediaFiles.hash(data).hasPrefix(code))
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// The whole path of one review: written, confirmed and sent.
     private func send(_ draft: MediaNoteDraft, _ text: String, frame: Bool, _ studio: MediaStudio, _ cluster: ClusterStore) async {
         studio.addReview(draft, text: text, includeFrame: frame)
@@ -126,8 +136,8 @@ extension MediaStudioTests {
         let sent = await client.prompts
         #expect(sent.count == 1)
         #expect(sent.first?.contains("local/test:p1") == true)
-        #expect(sent.first?.contains(note.id) == true)
-        #expect(sent.first?.contains(": Adjust just this edge") == true) // The director recognizes the task in the conversation.
+        #expect(sent.first?.contains("New batch of tasks is ready in the storyboard: 1 review.") == true)
+        #expect(try batch(sent.first, in: root).contains(note.id))
         #expect(note.stage == .sent && studio.nextReviews.isEmpty)
         #expect(studio.reviewCues.map(\.time) == [note.time])
         studio.showCut()
@@ -941,7 +951,7 @@ extension MediaStudioTests {
         #expect(draft.frame?.width == 1280 && draft.overlay?.lyric == line && draft.overlay?.effects == [.fadeIn])
         await send(draft, "Hold this word", frame: true, studio, cluster)
         let saved = try #require(try await repo.read()?.project.reviews.first)
-        #expect(try #require(await client.prompts.first).contains(saved.id))
+        #expect(try batch(await client.prompts.first, in: root).contains(saved.id))
         #expect(saved.overlay?.card == "Two" && saved.source?.sha256 != nil && saved.shotID == cue.id)
         let path = try #require(saved.framePath)
         let evidence = try Data(contentsOf: root.appendingPathComponent(path))
@@ -1007,6 +1017,8 @@ extension MediaStudioTests {
         await studio.waitForJob()
         #expect(studio.pendingReviews == saved && studio.nextReviews.isEmpty)
         #expect(await client.prompts.isEmpty)
+        // Nobody received it, so there is nothing for an agent to find.
+        #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("storyboard/batches").path).isEmpty)
         // The next note must not leak into the batch that is already waiting.
         studio.reviewScene(first)
         studio.addReview(try #require(studio.noteDraft), text: "Separate next task", includeFrame: false)
@@ -1020,7 +1032,7 @@ extension MediaStudioTests {
         #expect(studio.problem == nil && studio.pendingReviews.isEmpty && studio.nextReviews.count == 1)
         let messages = await client.prompts
         #expect(messages.count == 1)
-        let text = try #require(messages.first)
+        let text = try batch(messages.first, in: root)
         let a = try #require(text.range(of: saved[0].id)), b = try #require(text.range(of: saved[1].id))
         let later = try #require(studio.nextReviews.first)
         #expect(a.lowerBound < b.lowerBound && !text.contains(later.id))
@@ -1279,7 +1291,8 @@ extension MediaStudioTests {
         #expect(studio.project.shots[0].generation?.estimate == "35")
         studio.approve(studio.project.shots[0])
         #expect(studio.isApproved(studio.project.shots[0]))
-        #expect(try MediaBatch(reviews: [], generations: studio.project.shots).prompt(projectID: "demo").contains(#""resolution":"720p""#))
+        #expect(String(decoding: try MediaBatch(reviews: [], generations: studio.project.shots.map { MediaRun($0, cutID: "") }).packet(projectID: "demo").document, as: UTF8.self)
+            .contains(#""resolution" : "720p""#))
         // Another default later changes neither the choice nor its price.
         studio.save()
         await studio.waitForJob()
@@ -1323,8 +1336,9 @@ extension MediaStudioTests {
         await studio.waitForJob()
         studio.prepare("one", with: studio.recipient, through: cluster)
         await studio.waitForJob()
-        let text = try #require(await client.prompts.first)
-        #expect(text.contains("Prepare 1 scene ") && text.contains("Do not spend credits") && !text.contains("approved in Shepherdr exactly"))
+        let message = try #require(await client.prompts.first)
+        #expect(message.contains("1 scene to prepare.") && !message.contains("approved"))
+        #expect(try batch(message, in: root).contains("\"generations\" : [\n\n  ]"))
         #expect(studio.isPreparing(studio.project.shots[0]) && studio.scenes(in: .agent).map(\.id) == ["one"])
         studio.prepare("one", with: studio.recipient, through: cluster)
         #expect(await client.prompts.count == 1)
@@ -1344,7 +1358,128 @@ extension MediaStudioTests {
         studio.dispatchBatch(to: studio.recipient, through: cluster)
         await studio.waitForJob()
         #expect(studio.project.shots[0].preparation == nil && studio.project.shots[0].generation?.isRunning == true)
-        #expect(studio.scenes(in: .agent).map(\.id) == ["one"])
+        // One row for the run: its task.
+        #expect(studio.scenes(in: .agent).isEmpty && studio.openReviews.map(\.isGeneration) == [true] && studio.queueCount == 1)
+    }
+
+    @Test func aGeneratedClipWaitsForAVerdictAndAnotherRunContinuesItsTask() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let repo = MediaRepository(root: root)
+        var scene = MediaShot(id: "one", number: "s01", title: "Rain")
+        scene.generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
+        _ = try await repo.save(MediaProject(shots: [scene]), replacing: nil)
+        let studio = MediaStudio(autosave: nil)
+        defer { studio.playback.reset() }
+        studio.open(root, from: cluster.agents.first)
+        await studio.waitForJob()
+        func send() async throws {
+            studio.dispatchBatch(to: studio.recipient, through: cluster)
+            await studio.waitForJob()
+            #expect(studio.problem == nil)
+        }
+        func finish(_ edit: (inout MediaReview, inout MediaShot) -> Void) async throws {
+            let disk = try #require(try await repo.read())
+            var agent = disk.project
+            edit(&agent.reviews[0], &agent.shots[0])
+            _ = try await repo.save(agent, replacing: disk.revision)
+            await studio.follow()
+        }
+        func delivered(_ note: inout MediaReview, _ shot: inout MediaShot) {
+            shot.generation?.done = "2026-01-01T00:00:00Z"
+            note.done = "2026-01-01T00:00:00Z"
+        }
+        studio.approve(studio.project.shots[0])
+        #expect(studio.queueCount == 1 && studio.openReviews.isEmpty)
+        try await send()
+        let task = try #require(studio.openReviews.first)
+        #expect(studio.lane(of: task) == .agent && studio.queueCount == 1)
+        #expect(try batch(await client.prompts.first, in: root).contains(task.id))
+        // A note about the whole scene is a review of its own, never a comment on the run.
+        studio.reviewScene(studio.project.shots[0])
+        #expect(studio.reviews(matching: try #require(studio.noteDraft)).isEmpty)
+        studio.noteDraft = nil
+
+        try await finish(delivered)
+        #expect(studio.lane(of: studio.project.reviews[0]) == .validate && studio.scenes(in: .validate).isEmpty)
+        studio.reject(studio.project.reviews[0], because: "Slower")
+        // The comment goes back without leave to spend.
+        #expect(studio.nextReviews.map(\.id) == [task.id] && studio.nextScenes.isEmpty)
+        // Approving another run is the answer to it, so only one of the two goes out.
+        studio.approve(studio.project.shots[0])
+        #expect(studio.nextReviews.isEmpty && studio.batchCount == 1 && studio.queueCount == 1)
+        try await send()
+        #expect(studio.project.reviews.count == 1 && studio.project.reviews[0].id == task.id)
+        #expect(studio.project.reviews[0].stage == .sent && studio.project.reviews[0].comments?.map(\.text) == ["Slower"])
+
+        studio.stopRun(of: "one")
+        #expect(studio.project.reviews[0].stage == .blocked && studio.project.shots[0].generation?.isRunning == false)
+        studio.accept(studio.project.reviews[0])
+        #expect(studio.queueCount == 0)
+        // An accepted clip is closed. A later run is another task.
+        studio.approve(studio.project.shots[0])
+        try await send()
+        #expect(studio.project.reviews.count == 2 && studio.openReviews.count == 1)
+    }
+
+    @Test func aSceneWithAClipIsChangedByReviewAndTheAgentProposesTheNextRun() async throws {
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let client = StudioClient(root), cluster = ClusterStore(client: client)
+        await cluster.refresh()
+        let repo = MediaRepository(root: root)
+        let clip = MediaTake(path: "a.mp4")
+        var made = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
+        var scene = MediaShot(id: "one", number: "s01", title: "Rain")
+        let studio = MediaStudio(autosave: nil)
+        defer { studio.playback.reset() }
+        #expect(studio.showsGeneration(scene))
+        scene.takes = [clip]
+        scene.selectedID = clip.id
+        made.sent = "2026-01-01T00:00:00Z"
+        made.done = made.sent
+        scene.generation = made
+        scene.generations = [MediaGenerated(path: "a.mp4", generation: made)]
+        var note = MediaReview(text: "Slower", shotID: "one", source: nil, time: .zero, cutTime: .zero, cutID: MediaProject().cut.id,
+                               sceneNumber: "s01", sceneTime: .zero, view: .scene)
+        note.markSent()
+        _ = try await repo.save(MediaProject(shots: [scene], reviews: [note]), replacing: nil)
+        studio.open(root, from: cluster.agents.first)
+        await studio.waitForJob()
+        #expect(scene.hasClip && !studio.showsGeneration(studio.project.shots[0]))
+
+        // What `storyboard method --review` leaves.
+        func propose() async throws {
+            let disk = try #require(try await repo.read())
+            var agent = disk.project
+            agent.shots[0].generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Slow rain", estimate: "4 credits")
+            agent.reviews[0].generation = true
+            agent.reviews[0].blocked = "2026-01-02T00:00:00Z"
+            _ = try await repo.save(agent, replacing: disk.revision)
+            await studio.follow()
+        }
+        try await propose()
+        #expect(studio.showsGeneration(studio.project.shots[0]) && studio.lane(of: studio.project.reviews[0]) == .validate)
+        #expect(studio.proposal(for: studio.project.reviews[0])?.id == "one" && studio.batchCount == 0)
+        studio.declineProposal(of: "one")
+        #expect(studio.project.reviews[0].stage == .accepted && studio.queueCount == 0 && !studio.showsGeneration(studio.project.shots[0]))
+
+        studio.reopen(studio.project.reviews[0])
+        await studio.flush()
+        try await propose()
+        studio.approve(studio.project.shots[0])
+        // One row for it, and one thing to send.
+        #expect(studio.queueCount == 1 && studio.batchCount == 1 && studio.nextReviews.isEmpty)
+        // Nothing left to decide: a notice takes the place of the controls.
+        #expect(studio.scheduled(studio.project.shots[0]) == .toSend && !studio.showsGeneration(studio.project.shots[0]))
+        studio.dispatchBatch(to: studio.recipient, through: cluster)
+        await studio.waitForJob()
+        // The clip will answer the review that asked for it.
+        #expect(studio.problem == nil && studio.project.reviews.map(\.id) == [note.id] && studio.project.reviews[0].stage == .sent)
+        #expect(studio.project.shots[0].generations?.map(\.path) == ["a.mp4"])
+        #expect(studio.scheduled(studio.project.shots[0]) == .running && !studio.showsGeneration(studio.project.shots[0]))
     }
 
     @Test func aSecondNoteOnTheSameSpotExtendsTheFirst() async throws {
@@ -1407,12 +1542,21 @@ extension MediaStudioTests {
         #expect(studio.batchCount == 1)
         studio.dispatchBatch(to: studio.recipient, through: cluster)
         await studio.waitForJob()
-        let text = try #require(await client.prompts.first)
-        #expect(text.contains("30 credits") && text.contains("exactly 1 generation"))
+        let message = try #require(await client.prompts.first)
+        #expect(message.contains("1 approved generation.") && !message.contains("credits"))
+        #expect(try batch(message, in: root).contains("30 credits"))
         #expect(studio.approvals.isEmpty && studio.batchCount == 0)
         #expect(try await repo.read()?.project.shots.first?.generation?.isRunning == true)
         studio.approve(studio.project.shots[0])
         #expect(studio.batchCount == 0)
+        // An edit by the agent needs a description, and nothing else.
+        studio.stopRun(of: shot.id)
+        studio.chooseModel(MediaGeneration.agent, model: nil, prompt: " ", for: shot.id)
+        studio.approve(studio.project.shots[0])
+        #expect(studio.batchCount == 0)
+        studio.chooseModel(MediaGeneration.agent, model: nil, prompt: "Two clips, one chroma key", for: shot.id)
+        studio.approve(studio.project.shots[0])
+        #expect(studio.batchCount == 1 && studio.project.shots[0].generation?.isLocal == true)
     }
 
     @Test func theWheelMovesOneFramePerNotchAndNeverLosesFastOnes() async throws {

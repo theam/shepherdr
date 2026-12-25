@@ -141,38 +141,54 @@ struct MediaSyncTests {
         #expect(note.stage == .pending)
     }
 
-    @Test func aBatchCarriesIDsAndOnlyTheApprovedRuns() throws {
+    @Test func aBatchIsAShortMessageThatNamesExactlyOneFile() throws {
+        func text(_ batch: MediaBatch) throws -> String { String(decoding: try batch.packet(projectID: "demo").document, as: UTF8.self) }
         let notes = (1...9).map { MediaReview(text: "SECRET \($0) " + String(repeating: "abc", count: 4_000), shotID: "a", source: nil, time: .zero) }
-        let text = try MediaBatch(reviews: notes).prompt(projectID: "demo")
-        for note in notes { #expect(text.contains(note.id)) }
-        #expect(text.contains("- Review: SECRET 1 abc") && !text.contains(String(repeating: "abc", count: 50)) && text.utf8.count < 5_000 && text.contains("Do not spend credits"))
-        var shot = MediaShot(id: "s", title: "S")
+        let packet = try MediaBatch(reviews: notes).packet(projectID: "demo")
+        let document = String(decoding: packet.document, as: UTF8.self)
+        for note in notes { #expect(document.contains(note.id)) }
+        #expect(!document.contains("SECRET") && document.contains(#""generations" : ["#))
+        #expect(packet.message.hasPrefix("New batch of tasks is ready in the storyboard: 9 reviews.\n"))
+        #expect(packet.message.contains("storyboard batch \(packet.code)`") && packet.message.contains("shepherdr-storyboard-review skill"))
+        #expect(packet.message.utf8.count < 400 && !packet.message.contains("SECRET"))
+        #expect(packet.code.count == 16 && MediaFiles.hash(packet.document).hasPrefix(packet.code))
+        var shot = MediaShot(id: "s", number: "s07", title: "S")
         shot.generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
-        let paid = try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo")
-        #expect(paid.contains("exactly 1 generation") && paid.contains("Acme") && !paid.contains("Do not spend credits"))
-        #expect(paid.contains(#""lipSync":false"#))
-        #expect(paid.contains("Work only on what this prompt lists"))
-        // The director sees at a glance what went out.
-        #expect(paid.hasPrefix("New batch from the storyboard: "))
-        let long = MediaReview(text: "Hold\n the sun " + String(repeating: "a beat longer ", count: 20), shotID: "one", source: nil,
-                               time: MediaTime(seconds: 0), sceneNumber: "s07")
-        let lines = MediaBatch(reviews: [long], preparations: [shot]).summary.split(separator: "\n")
-        #expect(lines.count == 3 && lines[0] == "New batch from the storyboard: 2 tasks")
-        #expect(lines[1].hasPrefix("- Review s07: Hold the sun a beat longer") && lines[1].hasSuffix("…") && lines[1].count < 140)
-        #expect(lines[2].hasPrefix("- Prepare \(shot.code)"))
-        let many = MediaBatch(reviews: (0..<30).map { _ in MediaReview(text: "x", shotID: nil, source: nil, time: MediaTime(seconds: 0)) }).summary
-        #expect(many.contains("30 tasks") && many.contains("- and 11 more"))
+        shot.assets = [MediaReference(path: "first.png", role: .frame)]
+        let run = MediaRun(shot, cutID: "")
+        let paid = try text(MediaBatch(reviews: [], generations: [run]))
+        #expect(paid.contains("Acme") && paid.contains("3 credits") && paid.contains(run.reviews[0].id) && paid.contains("first.png"))
+        #expect(paid.contains(#""lipSync" : false"#))
+        #expect(MediaBatch(reviews: [notes[0]], generations: [run], preparations: [shot]).summary ==
+            "New batch of tasks is ready in the storyboard: 1 review, 1 scene to prepare, and 1 approved generation.")
         shot.lipSync = true
         shot.generation?.options = ["resolution": "1080p"]
-        for text in [try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo"),
-                     try MediaBatch(reviews: [], preparations: [shot]).prompt(projectID: "demo")] {
-            #expect(text.contains(#""lipSync":true"#) && text.contains(#""resolution":"1080p""#))
+        for text in [try text(MediaBatch(reviews: [], generations: [MediaRun(shot, cutID: "")])), try text(MediaBatch(reviews: [], preparations: [shot]))] {
+            #expect(text.contains(#""lipSync" : true"#) && text.contains(#""resolution" : "1080p""#))
         }
-        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: []).prompt(projectID: "demo") }
-        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: notes + notes).prompt(projectID: "demo") }
+        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: []).packet(projectID: "demo") }
+        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: notes + notes).packet(projectID: "demo") }
         var closed = notes[0]
         closed.accept()
-        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: [closed]).prompt(projectID: "demo") }
+        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: [closed]).packet(projectID: "demo") }
+    }
+
+    /// Several attempts at a clip are one conversation, until the director accepts it.
+    @Test func anotherRunContinuesTheSameTask() {
+        var shot = MediaShot(id: "s", title: "S")
+        shot.generation = MediaGeneration(provider: "Acme", model: "v2", estimate: "3 credits")
+        var task = MediaRun(shot, cutID: "").reviews[0]
+        #expect(task.isGeneration && task.wholeScene == true && task.text == "Generate the clip · Acme · v2 · 3 credits")
+        // An edit by the agent has no terms, only what the director described.
+        var edit = shot
+        edit.generation = MediaGeneration(provider: MediaGeneration.agent, prompt: "Singer over the skyline, chroma key")
+        #expect(MediaRun(edit, cutID: "").reviews[0].text == "Edit the clip · Singer over the skyline, chroma key")
+        task.markSent()
+        task.done = "2026-01-01T00:00:00Z"
+        let again = MediaRun(shot, continuing: [task], cutID: "").reviews[0]
+        #expect(again.id == task.id && again.stage == .pending && again.comments?.map(\.text) == [task.text])
+        task.reopen(with: "Slower")
+        #expect(MediaRun(shot, continuing: [task], cutID: "").reviews[0].comments?.map(\.text) == ["Slower"])
     }
 
     /// The agent can publish at any moment. A stamp must never vouch for a file we didn't load.

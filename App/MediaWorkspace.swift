@@ -455,7 +455,7 @@ private struct MediaFilmstrip: View {
         .overlay(alignment: .topLeading) {
             ForEach(cues) { cue in
                 Button { studio.focusReview(cue.note) } label: {
-                    MediaReviewMark(note: cue.note, exact: cue.exact).frame(width: 15, height: 15).contentShape(Rectangle())
+                    MediaReviewMark(note: cue.note, exact: cue.exact, tint: studio.tint(of: cue.note)).frame(width: 15, height: 15).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .offset(x: max(0, min(width - 15, width * (cue.time.seconds - span.start.seconds) / shot.duration.seconds - 7.5)), y: 5)

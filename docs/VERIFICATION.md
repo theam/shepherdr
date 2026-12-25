@@ -5,12 +5,15 @@
 Validated on 2026-12-24 on macOS 26.6 with synthetic Orbit media and an invented provider.
 
 - **Prices.** Tests check that a price shows only for the choices it covers. Any other combination has no price, never the previous one.
-- **Approvals.** Changing lip sync or an option withdrew the approval. A scene that needs lip sync couldn’t be approved on a model reported without it. The batch prompt carried both choices.
+- **Approvals.** Changing lip sync or an option withdrew the approval. A scene that needs lip sync couldn’t be approved on a model reported without it. The batch carried both choices.
 - **Agent command.** `Tests/AgentTools/test.sh` checks `method --option` and `--lip-sync`, that a change clears the old price, and that `providers` rejects a price for an option the model lacks.
 - **Long prompts.** With the pointer on the prompt, wheel events scrolled its text and left the panel still, both while editing and while read-only. In the old field the same events moved the panel.
 - **Unsent reviews.** The command tests check that `reviews --all` leaves them out, and that `done` and `blocked` refuse them without changing the file. How a real agent follows the new instructions hasn’t been observed.
 - **Batch message.** An isolated Claude Code 2.1.358, without a model, showed a multi-line prompt in full once sent. While typed it folds as pasted text.
-- **Layouts.** Rendered the panel with options, with a model that has no lip sync, and the batch sheet.
+- **Batches as files.** Tests check that the message carries no request, only a summary and the code, that a changed file is refused, that the file disappears if the agent was busy, and that a finished, returned or deleted task reads as closed.
+- **Clips as tasks.** With a simulated agent, an approved run appeared once in the queue, came back to validate through `storyboard generated`, and returned with a comment and no leave to spend. Another approval continued the same task. A scene with a clip hid **Generate** until the agent proposed another run for a review, and each clip stayed listed with its terms.
+- **Agent edits.** Tests check that a free-form edit can’t be marked ready without a description, needs no price, and becomes a task with that description. No real agent has made one yet.
+- **Layouts.** Rendered the panel with options, with a model that has no lip sync, a free-form edit, a new run to approve, a queued scene, its generated clips and the batch sheet.
 - **Not checked by hand:** clicks in the real app, a real agent reporting its models, and a paid run.
 
 ## Comparing side by side (unreleased)

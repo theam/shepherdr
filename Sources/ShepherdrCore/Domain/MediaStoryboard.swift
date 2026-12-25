@@ -71,6 +71,9 @@ public struct MediaReference: Codable, Hashable, Sendable, Identifiable {
 /// edit this file, so Shepherdr keeps approvals on this Mac, tied to these exact values.
 public struct MediaGeneration: Codable, Hashable, Sendable {
     public static let blender = "Blender"
+    /// Free form: the prompt describes an edit that the agent makes with its own tools, such as
+    /// putting two clips together with a chroma key.
+    public static let agent = "Agent"
     public var provider: String
     public var model: String?
     public var prompt: String?
@@ -103,8 +106,37 @@ public struct MediaGeneration: Codable, Hashable, Sendable {
         problem = try c.decodeIfPresent(String.self, forKey: .problem)
     }
 
-    public var isLocal: Bool { provider == Self.blender }
+    public var isAgent: Bool { provider == Self.agent }
+    /// Made on this Mac, so there is no price to approve.
+    public var isLocal: Bool { provider == Self.blender || isAgent }
+    /// Only the prompt says what an agent’s edit is.
+    public var lacksBrief: Bool { isAgent && prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false }
     public var isRunning: Bool { sent != nil && done == nil && problem == nil }
+    /// Nobody ran it yet: it's there for the director to approve.
+    public var isProposal: Bool { sent == nil && done == nil && problem == nil }
+}
+
+/// A clip that a run produced, and how. It stays when another clip replaces it in the cut.
+public struct MediaGenerated: Codable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let path: String
+    public let generation: MediaGeneration
+    public let lipSync: Bool?
+
+    public init(id: String = UUID().uuidString, path: String, generation: MediaGeneration, lipSync: Bool? = nil) {
+        self.id = id
+        self.path = path
+        self.generation = generation
+        self.lipSync = lipSync
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? path
+        generation = try c.decode(MediaGeneration.self, forKey: .generation)
+        lipSync = try c.decodeIfPresent(Bool.self, forKey: .lipSync)
+    }
 }
 
 /// Agents write 24 or true as often as "24" or "on".
@@ -269,6 +301,13 @@ extension MediaShot {
         if let selected { return selected }
         guard card == nil, let concept = concept?.playable, MediaKind.detect(concept.path) == .image else { return nil }
         return concept
+    }
+
+    /// The cut already has a clip here. From then on changes go through reviews, and the agent
+    /// decides whether they need another generation.
+    public var hasClip: Bool {
+        guard let selected else { return false }
+        return MediaKind.detect(selected.path) == .video || generations?.contains { $0.path == selected.path } == true
     }
 
     /// A scene has one concept. A new one keeps the old as a reference.

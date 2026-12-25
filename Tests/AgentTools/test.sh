@@ -117,6 +117,7 @@ run skill shepherdr-storyboard-review
 expect_status 0
 expect_output "name: shepherdr-storyboard-review"
 expect_output "storyboard done ID"
+expect_output "storyboard batch CODE"
 expect_output "storyboard prepared s03"
 run skill ../not-a-skill
 expect_status 2
@@ -294,6 +295,65 @@ assert b["blocked"] and "done" not in b
 tools = json.load(open(sys.argv[1] + "/storyboard/providers.json"))
 assert tools["providers"] == [{"name": "Acme", "models": [{"id": "v2", "estimate": "3 credits"}]}]
 PY
+    # A batch is exactly the file its code names. Its tasks close as they are handed back.
+    cp "$board" "$home/before-batch"
+    code=$(python3 -I -S -B - "$project" <<'PY'
+import hashlib, json, os, sys
+root = sys.argv[1]
+board = json.load(open(root + "/storyboard.json"))
+two = board["scenes"][1]
+two["generation"].update(sent="2026-01-02T00:00:00Z")
+run = {key: board["reviews"][1][key] for key in ("created", "author", "shotID", "sceneNumber", "sceneTime", "time", "cutTime", "cutID", "view")}
+board["reviews"] = [
+    {**board["reviews"][0], "id": "r3", "replies": [], "comments": [], "done": None},
+    {**run, "id": "g1", "text": "Generate the clip", "generation": True, "replies": [], "sent": "2026-01-02T00:00:00Z"}]
+board["reviews"][0].pop("done")
+json.dump(board, open(root + "/storyboard.json", "w"))
+batch = {"schema": "shepherdr.batch/1", "projectID": "film", "created": "2026-01-02T00:00:00Z", "instructions": "Follow the skill",
+         "reviews": [{"id": "r3", "round": 0}], "preparations": [],
+         "generations": [{"reviews": [{"id": "g1", "round": 0}], "sceneID": "two", "scene": "s02", "provider": "Acme", "estimate": "3 credits"}]}
+data = json.dumps(batch).encode()
+name = hashlib.sha256(data).hexdigest()[:16]
+os.makedirs(root + "/storyboard/batches")
+open(f"{root}/storyboard/batches/{name}.json", "wb").write(data)
+open(f"{root}/storyboard/batches/{'0' * 16}.json", "wb").write(data)
+print(name)
+PY
+)
+    run_outside storyboard batch 0000000000000000
+    [ "$status" -ne 0 ] || problem "read a batch whose content doesn't match its code"
+    run_outside storyboard batch ../batches/x
+    [ "$status" -ne 0 ] || problem "read a batch outside its folder"
+    run_outside storyboard batch "$code"
+    expect_status 0
+    expect_output '"open": 2'
+    expect_output '"estimate": "3 credits"'
+    run_outside storyboard 'done' g1 --message 'Made it'
+    [ "$status" -ne 0 ] || problem "closed an approved run without its clip"
+    run_outside storyboard generated s02 renders/run.mp4 --message 'Light rain'
+    expect_status 0
+    run_outside storyboard batch "$code"
+    expect_output '"open": 1'
+    # The review needs another picture: the finished clip stays listed and the proposal waits.
+    run_outside storyboard method s02 --prompt 'Slower' --review g1
+    [ "$status" -ne 0 ] || problem "proposed a run for a review without saying why"
+    run_outside storyboard method s01 --provider Acme --review g1 --message 'x'
+    [ "$status" -ne 0 ] || problem "answered a review of another scene"
+    run_outside storyboard method s02 --prompt 'Slower' --estimate '4 credits' --review g1 --message 'It has to move slower'
+    expect_status 0
+    run_outside storyboard batch "$code"
+    expect_output '"open": 1'
+    python3 -I -S -B - "$board" <<'PY' || problem "unexpected generation results"
+import json, sys
+board = json.load(open(sys.argv[1]))
+two, note = board["scenes"][1], board["reviews"][1]
+assert [t["path"] for t in two["takes"]] == ["renders/run.mp4"] and two["selectedID"] == two["takes"][0]["id"]
+made, = two["generations"]
+assert made["path"] == "renders/run.mp4" and made["generation"]["prompt"] == "Lluvia" and made["generation"]["done"]
+assert two["generation"] == {"provider": "Acme", "model": "v2", "prompt": "Slower", "estimate": "4 credits"}
+assert [r["message"] for r in note["replies"]] == ["Light rain", "It has to move slower"] and note["blocked"] and "done" not in note
+PY
+    cp "$home/before-batch" "$board"
     # A preparation is reported once, and only when the director asked for it.
     run_outside storyboard prepared s02 --message 'Ready'
     [ "$status" -ne 0 ] || problem "reported a preparation nobody asked for"

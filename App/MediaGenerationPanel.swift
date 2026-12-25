@@ -22,13 +22,12 @@ struct MediaGenerationPanel: View {
     @FocusState private var writing: Bool
 
     private var generation: MediaGeneration? { shot.generation }
-    private var providers: [MediaProviders.Provider] { studio.providers?.providers.filter { $0.name != MediaGeneration.blender } ?? [] }
+    private var providers: [MediaProviders.Provider] { studio.providers?.providers.filter { ![MediaGeneration.blender, MediaGeneration.agent].contains($0.name) } ?? [] }
     private var models: [MediaProviders.Model] { providers.first { $0.name == generation?.provider }?.models ?? [] }
     private var terms: String { [generation?.provider, generation?.model].compactMap { $0 }.joined(separator: " · ") }
 
     var body: some View {
-        let preparing = studio.isPreparing(shot), approved = studio.isApproved(shot)
-        let running = generation?.isRunning == true
+        let preparing = studio.isPreparing(shot)
         VStack(alignment: .leading, spacing: 9) {
             HStack {
                 Menu(terms.isEmpty ? "Choose a method" : terms) {
@@ -42,6 +41,7 @@ struct MediaGenerationPanel: View {
                         } else { Button(provider.name) { choose(provider.name) } }
                     }
                     if !providers.isEmpty { Divider() }
+                    Button("Agent · free-form edit") { choose(MediaGeneration.agent) }
                     Button("Blender, on this Mac") { choose(MediaGeneration.blender) }
                     if generation != nil {
                         Divider()
@@ -52,46 +52,35 @@ struct MediaGenerationPanel: View {
                 MediaIcon("arrow.clockwise", "Ask the agent which tools, models and prices it has. Spends nothing.", tint: Theme.cyan) {
                     studio.requestProviders(through: model.cluster)
                 }.disabled(model.mediaRecipient(for: studio) == nil)
-            }.disabled(running || preparing)
-            choices.disabled(running || preparing)
-            if studio.providers == nil {
-                note("Ask the agent for its connected tools with the arrow. Blender works without it.")
+            }.disabled(preparing)
+            if generation?.isAgent != true { choices.disabled(preparing) }
+            if studio.providers == nil, generation?.isAgent != true {
+                note("Ask the agent for its connected tools with the arrow. Agent and Blender work without it.")
             }
-            if !running && !approved { preparation(preparing) }
+            preparation(preparing)
             if let generation {
-                MediaPromptEditor(text: $prompt, editable: !running && !preparing).focused($writing)
+                MediaPromptEditor(text: $prompt, placeholder: generation.isAgent ? "Describe the edit" : "Prompt for this scene", editable: !preparing).focused($writing)
                     .onChange(of: writing) { if !writing { savePrompt() } }
                     .onDisappear { savePrompt() }
-                if generation.isLocal {
+                if generation.isAgent {
+                    note("Say which clips to use and how, such as “Put the singer over the skyline with a chroma key”. The agent makes it with its own tools and spends nothing. Link the clips under References.")
+                } else if generation.isLocal {
                     note(shot.assets(.source).contains { $0.path.lowercased().hasSuffix(".blend") } ? "Renders the linked Blender scene." :
                         "Link a .blend file in Sources, or the agent creates one.")
                 } else {
                     let price = generation.estimate ?? studio.quote(shot)
                     Text("One run · \(price ?? "price unknown")").foregroundStyle(price == nil ? Theme.amber : Theme.text)
-                    if price == nil, !running, !preparing, !studio.lacksLipSync(shot) {
+                    if price == nil, !preparing, !studio.lacksLipSync(shot) {
                         note("No price for these choices yet. Ask the agent to prepare the scene, or use the arrow to update its prices.")
                     }
                 }
-                if running {
-                    Label("Sent to generate", systemImage: "hourglass").foregroundStyle(Theme.lilac)
-                    Button("Stop waiting for this run") {
-                        var next = generation
-                        next.problem = "Stopped waiting"
-                        studio.setGeneration(next, for: shot.id)
-                    }.buttonStyle(.plain).foregroundStyle(Theme.dim).help("Doesn’t cancel a run that already started")
-                } else if approved {
-                    HStack {
-                        Label("Ready for the next batch", systemImage: "checkmark.seal.fill").foregroundStyle(Theme.phosphor)
-                        Spacer()
-                        Button("Withdraw") { studio.revoke(shot) }.buttonStyle(.plain).foregroundStyle(Theme.dim)
-                    }
-                } else if !preparing {
+                if !preparing {
                     Button(generation.isLocal ? "MARK AS READY" : "APPROVE ONE RUN…") {
                         savePrompt()
                         studio.settleTerms(for: shot.id)
                         if generation.isLocal { approve() } else { confirming = true }
                     }
-                    .buttonStyle(ConsoleButtonStyle(tint: Theme.lilac, prominent: true)).disabled(studio.lacksLipSync(shot))
+                    .buttonStyle(ConsoleButtonStyle(tint: Theme.lilac, prominent: true)).disabled(studio.lacksLipSync(shot) || (generation.isAgent && prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                     .confirmationDialog("Approve one paid run for \(shot.code)?", isPresented: $confirming) {
                         Button("Approve \(generation.estimate ?? "at an unknown price")") { approve() }
                     } message: {
@@ -99,7 +88,10 @@ struct MediaGenerationPanel: View {
                     }
                 }
                 if let problem = generation.problem { Text(problem).foregroundStyle(Theme.amber).fixedSize(horizontal: false, vertical: true) }
-                else if generation.done != nil { note("The last run finished. Approve another to generate again.") }
+                else if generation.done != nil {
+                    note(studio.generationTasks(of: shot).contains { $0.stage == .done } ? "The last run finished. Accept or reject its clip under Reviews." :
+                        "The last run finished. Approve another to generate again.")
+                }
             }
         }
         .onAppear { prompt = generation?.prompt ?? "" }
@@ -211,10 +203,47 @@ struct MediaGenerationPanel: View {
     }
 }
 
+/// Stands in for Generate from the approval until the run ends: what will run, where it is and
+/// the way back.
+struct MediaScheduledRun: View {
+    let studio: MediaStudio
+    let shot: MediaShot
+    let state: MediaStudio.Scheduled
+
+    var body: some View {
+        let run = shot.generation
+        let terms = [run?.provider, run?.model, shot.generationDetails(studio.generationModel(of: shot)),
+                     run?.isLocal == true ? nil : run?.estimate ?? "price unknown"].compactMap { $0 }.filter { !$0.isEmpty }
+        VStack(alignment: .leading, spacing: 7) {
+            switch state {
+            case .toSend: Label("Queued to generate", systemImage: "checkmark.seal.fill").foregroundStyle(Theme.phosphor)
+            case .waiting: Label("Queued to generate", systemImage: "tray.and.arrow.up").foregroundStyle(Theme.lilac)
+            case .running: Label(run?.isAgent == true ? "The agent is editing it" : "The agent is generating it", systemImage: "hourglass").foregroundStyle(Theme.lilac)
+            }
+            Text(terms.joined(separator: " · ")).fixedSize(horizontal: false, vertical: true).textSelection(.enabled).help(run?.prompt ?? "")
+            if run?.isAgent == true, let prompt = run?.prompt { Text(prompt).lineLimit(4).foregroundStyle(Theme.dim).help(prompt) }
+            Group {
+                switch state {
+                case .toSend: Text("It starts when you press Send.")
+                case .waiting: Text("It goes out when the agent is free.")
+                case .running: Text("The clip appears in the cut and waits in Queue for your verdict.")
+                }
+            }.font(Theme.mono(10.5)).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true)
+            if state == .toSend {
+                Button("Withdraw to change it") { studio.revoke(shot) }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+            } else if state == .running {
+                Button("Stop waiting for this run") { studio.stopRun(of: shot.id) }.buttonStyle(.plain).foregroundStyle(Theme.dim)
+                    .help("Doesn’t cancel a run that already started")
+            }
+        }
+    }
+}
+
 /// Grows with the prompt up to a point, then scrolls on its own inside the panel. A prompt
 /// that is already with the agent can still be read and copied.
 struct MediaPromptEditor: View {
     @Binding var text: String
+    var placeholder = "Prompt for this scene"
     var editable = true
     static let tallest: CGFloat = 220
 
@@ -230,10 +259,10 @@ struct MediaPromptEditor: View {
                     TextEditor(text: $text).scrollContentBackground(.hidden)
                         .overlay(alignment: .topLeading) {
                             if text.isEmpty {
-                                Text("Prompt for this scene").foregroundStyle(Theme.dim).padding(.leading, 5).allowsHitTesting(false)
+                                Text(placeholder).foregroundStyle(Theme.dim).padding(.leading, 5).allowsHitTesting(false)
                             }
                         }
-                        .accessibilityLabel("Prompt for this scene")
+                        .accessibilityLabel(placeholder)
                 } else {
                     ScrollView {
                         Text(text).foregroundStyle(Theme.dim).textSelection(.enabled)

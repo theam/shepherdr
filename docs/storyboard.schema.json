@@ -87,6 +87,20 @@
         "generation": { "$ref": "#/$defs/generation" },
         "preparation": { "$ref": "#/$defs/preparation" },
         "lipSync": { "type": "boolean", "description": "Someone speaks on camera and their lips must follow the voice." },
+        "generations": {
+          "type": "array",
+          "description": "Every clip a run produced for this scene, newest first, with the terms it was made with.",
+          "items": {
+            "type": "object",
+            "required": ["path", "generation"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "path": { "$ref": "#/$defs/path" },
+              "lipSync": { "type": "boolean" },
+              "generation": { "$ref": "#/$defs/generation" }
+            }
+          }
+        },
         "ancestors": { "type": "array", "items": { "$ref": "#/$defs/id" }, "uniqueItems": true },
         "splitBase": { "$ref": "#/$defs/id" },
         "versions": {
@@ -108,7 +122,7 @@
       "description": "How to produce the scene's clip. Nothing here approves spending: the director does it in Shepherdr, which keeps the approval outside this file.",
       "required": ["provider"],
       "properties": {
-        "provider": { "type": "string", "description": "A provider connected to the agent, or Blender for a local render." },
+        "provider": { "type": "string", "description": "A provider connected to the agent, Blender for a local render, or Agent for a free-form edit described in the prompt." },
         "model": { "type": "string" },
         "prompt": { "type": "string" },
         "estimate": { "type": "string", "description": "Price of one run with these options and lip sync, with its unit, such as 35 credits." },
@@ -169,6 +183,7 @@
         "cutID": { "$ref": "#/$defs/digest" },
         "frameSHA256": { "$ref": "#/$defs/digest" },
         "wholeScene": { "type": "boolean", "description": "About the scene, not one moment of it." },
+        "generation": { "type": "boolean", "description": "A generation answers this review: an approved run, or one the agent proposed for it. It never approves spending." },
         "sent": { "type": "string", "description": "When an agent received the review. ISO 8601." },
         "done": { "type": "string", "description": "Written by the agent when the work is ready to validate." },
         "blocked": { "type": "string", "description": "Written by the agent when it can't do the work. The reason is its last reply." },

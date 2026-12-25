@@ -727,6 +727,7 @@ Usage:
   shepherdr storyboard new [--title NAME] [--scene TITLE]... [--presentation] [--write]
   shepherdr storyboard import [--title NAME] [--presentation] [--write]
                                        Draft storyboard.json here for Slopcore Mode (optional Python 3)
+  shepherdr storyboard batch CODE      The tasks the director sent, as JSON, and which are open
   shepherdr storyboard reviews [ID]... The director's reviews and their scenes, as JSON
   shepherdr storyboard done|blocked ID... --message TEXT
                                        Hand each review back for the director to validate.
@@ -735,6 +736,7 @@ Usage:
                                        Add a take to the cut, or a concept, frame, reference or source
   shepherdr storyboard method SCENE [--provider NAME] [--model ID] [--prompt TEXT] [--estimate COST]
                                        [--option ID=VALUE]... [--lip-sync on|off]
+                                       [--review ID --message WHY]
   shepherdr storyboard prepared SCENE --message TEXT | --failed WHY
   shepherdr storyboard generated SCENE FILE | --failed WHY
   shepherdr storyboard providers       Propose, report and list generations (never approves spending)

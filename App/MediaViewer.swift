@@ -370,7 +370,7 @@ struct MediaViewer: View {
             .overlay {
                 ForEach(studio.reviewCues) { cue in
                     Button { studio.focusReview(cue.note) } label: {
-                        RoundedRectangle(cornerRadius: 1.5).fill(cue.note.stage.tint.opacity(cue.exact ? 1 : 0.55))
+                        RoundedRectangle(cornerRadius: 1.5).fill(studio.tint(of: cue.note).opacity(cue.exact ? 1 : 0.55))
                             .frame(width: 4, height: 12)
                             .frame(width: 11, height: 18).contentShape(Rectangle())
                     }
