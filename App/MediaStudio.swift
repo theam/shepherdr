@@ -96,7 +96,7 @@ final class MediaStudio {
     private struct Delivery {
         let batch: MediaBatch
         let target: MediaRecipient
-        let prompt: String
+        let packet: MediaBatch.Packet
     }
     private var queue: [Delivery] = []
     var isSending: Bool { !queue.isEmpty }
@@ -114,14 +114,58 @@ final class MediaStudio {
 
     /// Everything the director wrote and no agent has yet.
     var nextReviews: [MediaReview] {
-        let queued = Set(pendingReviews.map(\.id))
-        return project.reviews.filter { $0.stage == .pending && !queued.contains($0.id) }
+        project.reviews.filter { $0.stage == .pending && !isQueued($0) && !isCovered($0) }
     }
     var nextScenes: [MediaShot] {
         let queued = Set(queue.flatMap(\.batch.generations).map(\.id))
         return project.shots.filter { isApproved($0) && !queued.contains($0.id) }
     }
     var batchCount: Int { nextReviews.count + nextScenes.count }
+
+    /// The scene's open reviews that a generation answers: proposed, running, to validate, failed or returned.
+    func generationTasks(of shot: MediaShot) -> [MediaReview] {
+        project.reviews.filter { $0.isGeneration && $0.stage != .accepted && shot.owns($0) }
+    }
+
+    /// The director answered a returned clip by approving another run, which continues its task.
+    private func isCovered(_ note: MediaReview) -> Bool {
+        note.isGeneration && project.shots.contains { isApproved($0) && $0.owns(note) && $0.generationFingerprint != nil } && note.stage != .accepted
+    }
+
+    /// A run the director already decided on. Nothing about it can be chosen until it ends or comes back.
+    enum Scheduled { case toSend, waiting, running }
+
+    func scheduled(_ shot: MediaShot) -> Scheduled? {
+        if shot.generation?.isRunning == true { return .running }
+        guard isApproved(shot) else { return nil }
+        return queue.contains { $0.batch.generations.contains { $0.id == shot.id } } ? .waiting : .toSend
+    }
+
+    /// Generate is for deciding a run. With a clip in the cut it only comes back for a new proposal.
+    func showsGeneration(_ shot: MediaShot) -> Bool {
+        guard scheduled(shot) == nil else { return false }
+        guard shot.hasClip, !isPreparing(shot) else { return true }
+        return shot.generation.map { $0.done == nil } ?? false
+    }
+
+    /// The scene whose new run, proposed by the agent as its answer to this review, waits for approval.
+    func proposal(for note: MediaReview) -> MediaShot? {
+        guard note.isGeneration, note.stage == .blocked else { return nil }
+        return project.shots.first { $0.owns(note) && $0.generation?.isProposal == true && !isApproved($0) }
+    }
+
+    /// Turn down the proposed run and close the reviews it answered.
+    func declineProposal(of id: String) {
+        guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }), project.shots[index].generation?.isProposal == true else { return }
+        let waiting = Set(generationTasks(of: project.shots[index]).filter { $0.stage == .blocked }.map(\.id))
+        var next = project
+        next.shots[index].generation = nil
+        for i in next.reviews.indices where waiting.contains(next.reviews[i].id) { next.reviews[i].accept() }
+        approvals[id] = nil
+        let closes = reviewID.map(waiting.contains) ?? false
+        apply(next, selecting: shotID)
+        if closes { listReviews() }
+    }
 
     /// Scene ID to the exact terms the director approved. Kept on this Mac, out of reach of
     /// anything that edits the storyboard. Different terms need a new approval.
@@ -142,6 +186,58 @@ final class MediaStudio {
         return approvals[shot.id] == terms && shot.generation?.isRunning == false
     }
 
+    /// What the agent reported about the scene's model. None if it didn't.
+    func generationModel(of shot: MediaShot) -> MediaProviders.Model? {
+        providers?.providers.first { $0.name == shot.generation?.provider }?.models?.first { $0.id == shot.generation?.model }
+    }
+
+    /// The scene asks for lip sync and its model can't do it.
+    func lacksLipSync(_ shot: MediaShot) -> Bool { shot.lipSync == true && generationModel(of: shot)?.lipSync == false }
+
+    func quote(_ shot: MediaShot) -> String? {
+        generationModel(of: shot)?.estimate(shot.generation?.options, lipSync: shot.lipSync == true)
+    }
+
+    func setLipSync(_ on: Bool, for id: String) { reprice(id) { $0.lipSync = on } }
+
+    func setOption(_ key: String, to value: String?, for id: String) {
+        reprice(id) { shot in
+            var options = shot.generation?.options ?? [:]
+            options[key] = value
+            shot.generation?.options = options.isEmpty ? nil : options
+        }
+    }
+
+    func chooseModel(_ provider: String, model: MediaProviders.Model?, prompt: String?, for id: String) {
+        reprice(id) { shot in
+            shot.generation = MediaGeneration(provider: provider, model: model?.id, prompt: prompt, options: model?.keeping(shot.generation?.options))
+        }
+    }
+
+    /// The old price was for other terms. Keep only one the agent gave for these.
+    private func reprice(_ id: String, _ edit: (inout MediaShot) -> Void) {
+        guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
+        var next = project
+        edit(&next.shots[index])
+        guard next != project else { return }
+        let price = quote(next.shots[index])
+        next.shots[index].generation?.estimate = price
+        apply(next, selecting: shotID)
+    }
+
+    /// Write down what an approval will cover: the defaults on screen, which the agent may
+    /// report differently later, and a price it gave after they were chosen.
+    func settleTerms(for id: String) {
+        guard var shot = project.shots.first(where: { $0.id == id }), let generation = shot.generation else { return }
+        var options = generation.options ?? [:]
+        for option in generationModel(of: shot)?.options ?? [] where options[option.id] == nil { options[option.id] = option.default }
+        let filled = options != generation.options ?? [:]
+        if filled { shot.generation?.options = options }
+        let price = quote(shot)
+        if filled || generation.estimate == nil { shot.generation?.estimate = price ?? generation.estimate }
+        if shot.generation != generation { setGeneration(shot.generation, for: id) }
+    }
+
     func setGeneration(_ generation: MediaGeneration?, for id: String) {
         guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }) else { return }
         var next = project
@@ -151,7 +247,7 @@ final class MediaStudio {
 
     /// The only place that authorizes a run. One approval pays for one attempt.
     func approve(_ shot: MediaShot) {
-        guard let current = project.shots.first(where: { $0.id == shot.id }), current.generation?.isRunning == false,
+        guard let current = project.shots.first(where: { $0.id == shot.id }), current.generation?.isRunning == false, current.generation?.lacksBrief == false, !lacksLipSync(current),
               current.generationFingerprint == shot.generationFingerprint else { return }
         approvals[shot.id] = shot.generationFingerprint
     }
@@ -174,11 +270,21 @@ final class MediaStudio {
         approvals[id] = nil
         let batch = MediaBatch(reviews: [], preparations: [shot])
         run("Asking to prepare \(shot.code)") { [self] in
-            let prompt = try batch.prompt(projectID: project.id)
+            let packet = try batch.packet(projectID: project.id)
             try await persist()
             guard target == recipient else { throw MediaProblem("The active session changed.") }
-            await enqueue(Delivery(batch: batch, target: target, prompt: prompt), through: cluster)
+            await enqueue(Delivery(batch: batch, target: target, packet: packet), through: cluster)
         }
+    }
+
+    /// The agent may still finish it. Its task stays open for the director to close or return.
+    func stopRun(of id: String) {
+        guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }), project.shots[index].generation?.isRunning == true else { return }
+        var next = project
+        next.shots[index].generation?.problem = "Stopped waiting"
+        let tasks = Set(generationTasks(of: project.shots[index]).filter { $0.stage == .sent }.map(\.id))
+        for i in next.reviews.indices where tasks.contains(next.reviews[i].id) { next.reviews[i].blocked = Date().ISO8601Format() }
+        apply(next, selecting: shotID)
     }
 
     /// Stop waiting for a preparation, or put its result out of the queue.
@@ -196,6 +302,9 @@ final class MediaStudio {
     enum Lane: CaseIterable { case validate, blocked, send, agent }
 
     func lane(of note: MediaReview) -> Lane? {
+        // One row for each run: the scene until it goes out, and then its task.
+        if isCovered(note), isQueued(note) || note.stage == .pending || note.stage == .blocked { return nil }
+        if proposal(for: note) != nil { return .validate }
         if isQueued(note) { return .agent }
         return switch note.stage {
         case .done: .validate
@@ -207,7 +316,8 @@ final class MediaStudio {
     }
 
     func lane(of shot: MediaShot) -> Lane? {
-        if isPreparing(shot) || shot.generation?.isRunning == true { return .agent }
+        if isPreparing(shot) { return .agent }
+        if shot.generation?.isRunning == true { return generationTasks(of: shot).contains { $0.stage == .sent } ? nil : .agent }
         if isApproved(shot) { return queue.contains { $0.batch.generations.contains { $0.id == shot.id } } ? .agent : .send }
         guard let preparation = shot.preparation else { return nil }
         if preparation.problem != nil { return .blocked }
@@ -1739,7 +1849,7 @@ final class MediaStudio {
     /// Open reviews of the very same picture, so a second note extends the first.
     func reviews(matching draft: MediaNoteDraft) -> [MediaReview] {
         project.reviews.filter { note in
-            guard note.stage != .accepted, note.id != draft.existing?.id, (note.wholeScene == true) == draft.wholeScene else { return false }
+            guard note.stage != .accepted, !note.isGeneration, note.id != draft.existing?.id, (note.wholeScene == true) == draft.wholeScene else { return false }
             if let source = draft.source?.take {
                 return note.source?.path == source.path && note.time.cmTime == draft.at.cmTime &&
                     (source.sha256 == nil || note.source?.sha256 == source.sha256)
@@ -1789,7 +1899,9 @@ final class MediaStudio {
         noteDraft = MediaNoteDraft(projectID: project.id, root: root, existing: note)
     }
 
-    func isQueued(_ note: MediaReview) -> Bool { pendingReviews.contains { $0.id == note.id } }
+    func isQueued(_ note: MediaReview) -> Bool {
+        queue.contains { $0.batch.reviews.contains { $0.id == note.id } || $0.batch.generations.contains { $0.reviews.contains { $0.id == note.id } } }
+    }
 
     @discardableResult private func change(_ note: MediaReview, _ edit: (inout MediaReview) -> Void) -> Bool {
         guard busy == nil, let index = project.reviews.firstIndex(where: { $0.id == note.id }) else { return false }
@@ -1880,14 +1992,16 @@ final class MediaStudio {
             problem = "Check the active agent, storyboard and batch before sending."
             return
         }
-        let batch = MediaBatch(reviews: nextReviews, generations: nextScenes)
+        let batch = MediaBatch(reviews: nextReviews, generations: nextScenes.map { shot in
+            MediaRun(shot, continuing: generationTasks(of: shot), at: timeline.spans.first { $0.id == shot.id }?.start ?? .zero, cutID: project.cut.id)
+        })
         run("Preparing batch") { [self] in
-            let prompt = try batch.prompt(projectID: project.id)
+            let packet = try batch.packet(projectID: project.id)
             try await persist()
-            guard target == recipient, nextReviews == batch.reviews, terms(nextScenes) == terms(batch.generations) else {
+            guard target == recipient, nextReviews == batch.reviews, terms(nextScenes) == terms(batch.generations.map(\.shot)) else {
                 throw MediaProblem("The batch, project or agent changed. Check the batch before sending.")
             }
-            await enqueue(Delivery(batch: batch, target: target, prompt: prompt), through: cluster)
+            await enqueue(Delivery(batch: batch, target: target, packet: packet), through: cluster)
         }
     }
 
@@ -1926,12 +2040,15 @@ final class MediaStudio {
                 return queue.first?.batch.id == batch.id && recipient == target && target.root == root &&
                     batch.reviews.allSatisfy { current[$0.id] == $0 } &&
                     batch.generations.allSatisfy { scene in
-                        project.shots.contains { $0.id == scene.id && isApproved($0) && $0.generationFingerprint == scene.generationFingerprint }
+                        project.shots.contains { $0.id == scene.id && isApproved($0) && $0.generationFingerprint == scene.shot.generationFingerprint }
                     } &&
-                    batch.preparations.allSatisfy { scene in project.shots.contains { $0.id == scene.id && $0.generation == scene.generation } }
+                    batch.preparations.allSatisfy { scene in project.shots.contains { $0.id == scene.id && $0.generation == scene.generation && $0.lipSync == scene.lipSync } }
             }
             guard unchanged() else { throw MediaProblem("A review, scene or recipient changed. Check the batch.") }
-            let accepted = try await target.offer(delivery.prompt, through: cluster, willPrompt: { attempted = true }, stillValid: unchanged)
+            // The message only names the batch, so its file has to be there first.
+            try await repository?.publish(delivery.packet)
+            let accepted = try await target.offer(delivery.packet.message, through: cluster, willPrompt: { attempted = true }, stillValid: unchanged)
+            if !accepted { await repository?.withdraw(delivery.packet) }
             guard queue.first?.batch.id == batch.id else { return }
             if accepted {
                 lastDelivery = Date()
@@ -1949,6 +2066,7 @@ final class MediaStudio {
                 try? await markSent(batch)
                 problem = "Delivery unconfirmed. Check the agent before sending these again. \(error.localizedDescription)"
             } else {
+                await repository?.withdraw(delivery.packet)
                 problem = "Not sent. Check the batch before sending again. \(error.localizedDescription)"
             }
         }
@@ -1959,6 +2077,13 @@ final class MediaStudio {
         for id in scenes { approvals[id] = nil }
         try await persist { next in
             for i in next.reviews.indices where reviews.contains(next.reviews[i].id) && next.reviews[i].stage == .pending {
+                next.reviews[i].markSent()
+            }
+            for task in batch.generations.flatMap(\.reviews) {
+                let i = next.reviews.firstIndex { $0.id == task.id } ?? next.reviews.endIndex
+                if i == next.reviews.endIndex { next.reviews.append(task) }
+                next.reviews[i].comments = task.comments
+                next.reviews[i].resolved = nil
                 next.reviews[i].markSent()
             }
             for i in next.shots.indices where scenes.contains(next.shots[i].id) {
@@ -1979,7 +2104,8 @@ final class MediaStudio {
         run("Asking for generation tools") { [self] in
             try await persist()
             try await target.send("""
-            List the video generation tools available in this session, without generating or spending anything. Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it): write \(MediaProviders.path) with the providers connected here over MCP and the models each one reports, with the price of one run when known. Then fill in the missing "generation.estimate" of each scene in \(MediaRepository.path) that has a provider and model.
+            New request from the storyboard: list your video generation tools.
+            Follow "Generation tools" in the shepherdr-storyboard-review skill (`~/.shepherdr/bin/shepherdr skill shepherdr-storyboard-review` prints it) to update \(MediaProviders.path) and the missing prices of the scenes. Generate and spend nothing, and don’t work on any review.
             """, through: cluster)
             message = "Asked \(target.name) for its generation tools"
         }

@@ -196,22 +196,28 @@ struct MediaProjectTests {
         #expect(loaded.project == project)
         let path = try #require(review.framePath)
         #expect(try Data(contentsOf: root.appendingPathComponent(path)) == evidence)
-        let message = try MediaBatch(reviews: [review]).prompt(projectID: project.id)
-        #expect(message.contains(review.id) && message.contains("Do not spend credits"))
-        #expect(!message.contains(root.path))
+        let packet = try MediaBatch(reviews: [review]).packet(projectID: project.id)
+        #expect(String(decoding: packet.document, as: UTF8.self).contains(review.id) && !packet.message.contains(review.id))
+        #expect(!packet.message.contains(root.path))
+        try await repo.publish(packet)
+        let sent = root.appendingPathComponent("storyboard/batches/\(packet.code).json")
+        #expect(try MediaFiles.hash(Data(contentsOf: sent)).hasPrefix(packet.code))
+        await repo.withdraw(packet)
+        #expect(!FileManager.default.fileExists(atPath: sent.path))
         try Data("new".utf8).write(to: file, options: .atomic)
         await #expect(throws: MediaProblem.self) { try await MediaFiles.verified(take, in: root) }
         #expect(try await repo.read()?.project.reviews.first == review)
     }
 
-    @Test func batchJSONSurvivesProcessArgumentNormalizationByteForByte() throws {
+    @Test func aBatchSurvivesProcessArgumentNormalizationByteForByte() throws {
         let words = "Más luz 🎬\nCréditos \u{65}\u{301} · \"夜\""
         var scene = MediaShot(id: "Prólogo", title: "Noche")
         scene.generation = MediaGeneration(provider: "Vídeo", model: "m1", prompt: words, estimate: "2 €")
-        let prompt = try MediaBatch(reviews: [], generations: [scene]).prompt(projectID: "Película")
-        let wire = prompt.decomposedStringWithCanonicalMapping
-        let start = try #require(wire.range(of: "[{")), end = try #require(wire.range(of: "}]"))
-        let item = try #require((JSONSerialization.jsonObject(with: Data(wire[start.lowerBound..<end.upperBound].utf8)) as? [[String: Any]])?.first)
+        let packet = try MediaBatch(reviews: [], generations: [MediaRun(scene, cutID: "")]).packet(projectID: "Película")
+        // macOS can decompose Unicode in process arguments. The message has none to alter.
+        #expect(packet.message.utf8.allSatisfy { $0 < 128 })
+        let object = try #require(JSONSerialization.jsonObject(with: packet.document) as? [String: Any])
+        let item = try #require((object["generations"] as? [[String: Any]])?.first)
         for (key, original) in ["prompt": words, "provider": "Vídeo", "sceneID": "Prólogo", "estimate": "2 €"] {
             #expect(try #require(item[key] as? String).utf8.elementsEqual(original.utf8))
         }

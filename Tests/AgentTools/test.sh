@@ -98,7 +98,7 @@ done_test() { passed=$((passed + 1)); }
 setup version
 run version
 expect_status 0
-expect_output "shepherdr 14 (protocol 1)"
+expect_output "shepherdr 15 (protocol 1)"
 run help
 expect_output "shepherdr spawn [options]"
 expect_output "shepherdr storyboard new [--title NAME]"
@@ -117,6 +117,7 @@ run skill shepherdr-storyboard-review
 expect_status 0
 expect_output "name: shepherdr-storyboard-review"
 expect_output "storyboard done ID"
+expect_output "storyboard batch CODE"
 expect_output "storyboard prepared s03"
 run skill ../not-a-skill
 expect_status 2
@@ -256,6 +257,15 @@ JSON
     [ "$status" -ne 0 ] || problem "reported a run nobody approved"
     run_outside storyboard 'done' nobody --message x
     [ "$status" -ne 0 ] || problem "answered an unknown review"
+    # A review still in the director's queue isn't work yet.
+    run_outside storyboard reviews --all
+    case $output in *Later*) problem "listed a draft review with --all" ;; esac
+    expect_output '1 not sent yet'
+    run_outside storyboard 'done' r2 --message x
+    [ "$status" -ne 0 ] || problem "handed back a review that wasn't sent"
+    run_outside storyboard blocked r1 r2 --message x
+    [ "$status" -ne 0 ] || problem "handed back a batch with a review that wasn't sent"
+    expect_output "hasn't sent r2"
     cmp -s "$home/original" "$board" || problem "a refused command changed the board"
     run_outside storyboard take S01 renders/new.mp4 --label 'Warm' --start 0.5
     expect_status 0
@@ -265,7 +275,7 @@ JSON
     expect_status 0
     run_outside storyboard 'done' r1 --message 'Más cálido' --file renders/new.mp4
     expect_status 0
-    run_outside storyboard blocked r2 --message 'No plate'
+    run_outside storyboard blocked r2 --message 'No plate' --requested
     expect_status 0
     output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","estimate":"3 credits"}]}]}' |
         HOME="$home" "$shell" "$cli" storyboard providers 2>&1)
@@ -285,6 +295,65 @@ assert b["blocked"] and "done" not in b
 tools = json.load(open(sys.argv[1] + "/storyboard/providers.json"))
 assert tools["providers"] == [{"name": "Acme", "models": [{"id": "v2", "estimate": "3 credits"}]}]
 PY
+    # A batch is exactly the file its code names. Its tasks close as they are handed back.
+    cp "$board" "$home/before-batch"
+    code=$(python3 -I -S -B - "$project" <<'PY'
+import hashlib, json, os, sys
+root = sys.argv[1]
+board = json.load(open(root + "/storyboard.json"))
+two = board["scenes"][1]
+two["generation"].update(sent="2026-01-02T00:00:00Z")
+run = {key: board["reviews"][1][key] for key in ("created", "author", "shotID", "sceneNumber", "sceneTime", "time", "cutTime", "cutID", "view")}
+board["reviews"] = [
+    {**board["reviews"][0], "id": "r3", "replies": [], "comments": [], "done": None},
+    {**run, "id": "g1", "text": "Generate the clip", "generation": True, "replies": [], "sent": "2026-01-02T00:00:00Z"}]
+board["reviews"][0].pop("done")
+json.dump(board, open(root + "/storyboard.json", "w"))
+batch = {"schema": "shepherdr.batch/1", "projectID": "film", "created": "2026-01-02T00:00:00Z", "instructions": "Follow the skill",
+         "reviews": [{"id": "r3", "round": 0}], "preparations": [],
+         "generations": [{"reviews": [{"id": "g1", "round": 0}], "sceneID": "two", "scene": "s02", "provider": "Acme", "estimate": "3 credits"}]}
+data = json.dumps(batch).encode()
+name = hashlib.sha256(data).hexdigest()[:16]
+os.makedirs(root + "/storyboard/batches")
+open(f"{root}/storyboard/batches/{name}.json", "wb").write(data)
+open(f"{root}/storyboard/batches/{'0' * 16}.json", "wb").write(data)
+print(name)
+PY
+)
+    run_outside storyboard batch 0000000000000000
+    [ "$status" -ne 0 ] || problem "read a batch whose content doesn't match its code"
+    run_outside storyboard batch ../batches/x
+    [ "$status" -ne 0 ] || problem "read a batch outside its folder"
+    run_outside storyboard batch "$code"
+    expect_status 0
+    expect_output '"open": 2'
+    expect_output '"estimate": "3 credits"'
+    run_outside storyboard 'done' g1 --message 'Made it'
+    [ "$status" -ne 0 ] || problem "closed an approved run without its clip"
+    run_outside storyboard generated s02 renders/run.mp4 --message 'Light rain'
+    expect_status 0
+    run_outside storyboard batch "$code"
+    expect_output '"open": 1'
+    # The review needs another picture: the finished clip stays listed and the proposal waits.
+    run_outside storyboard method s02 --prompt 'Slower' --review g1
+    [ "$status" -ne 0 ] || problem "proposed a run for a review without saying why"
+    run_outside storyboard method s01 --provider Acme --review g1 --message 'x'
+    [ "$status" -ne 0 ] || problem "answered a review of another scene"
+    run_outside storyboard method s02 --prompt 'Slower' --estimate '4 credits' --review g1 --message 'It has to move slower'
+    expect_status 0
+    run_outside storyboard batch "$code"
+    expect_output '"open": 1'
+    python3 -I -S -B - "$board" <<'PY' || problem "unexpected generation results"
+import json, sys
+board = json.load(open(sys.argv[1]))
+two, note = board["scenes"][1], board["reviews"][1]
+assert [t["path"] for t in two["takes"]] == ["renders/run.mp4"] and two["selectedID"] == two["takes"][0]["id"]
+made, = two["generations"]
+assert made["path"] == "renders/run.mp4" and made["generation"]["prompt"] == "Lluvia" and made["generation"]["done"]
+assert two["generation"] == {"provider": "Acme", "model": "v2", "prompt": "Slower", "estimate": "4 credits"}
+assert [r["message"] for r in note["replies"]] == ["Light rain", "It has to move slower"] and note["blocked"] and "done" not in note
+PY
+    cp "$home/before-batch" "$board"
     # A preparation is reported once, and only when the director asked for it.
     run_outside storyboard prepared s02 --message 'Ready'
     [ "$status" -ne 0 ] || problem "reported a preparation nobody asked for"
@@ -309,6 +378,41 @@ one, two = (s["preparation"] for s in json.load(open(sys.argv[1]))["scenes"])
 assert one["problem"] == "No picture of the character" and "done" not in one
 assert two["done"] and two["message"] == "Prompt and first frame"
 PY
+    # A price belongs to its exact choices.
+    run_outside storyboard method s02 --option resolution=1080p --lip-sync on --estimate '9 credits'
+    expect_status 0
+    run_outside storyboard method s01 --lip-sync off
+    expect_status 0
+    for bad in resolution =1080p "resolution=$(printf '%0300d' 1)"; do
+        run_outside storyboard method s02 --option "$bad"
+        [ "$status" -ne 0 ] || problem "accepted the option $bad"
+    done
+    python3 -I -S -B - "$board" <<'PY' || problem "unexpected generation options"
+import json, sys
+one, two = json.load(open(sys.argv[1]))["scenes"]
+assert two["lipSync"] is True and two["generation"]["options"] == {"resolution": "1080p"} and two["generation"]["estimate"] == "9 credits"
+assert one["lipSync"] is False and "generation" not in one
+PY
+    run_outside storyboard method s02 --option resolution=720p
+    expect_status 0
+    run_outside storyboard reviews r1 r2
+    case $output in *'9 credits'*) problem "kept the price of other options" ;; esac
+    run_outside storyboard method s02 --option resolution= --lip-sync off --estimate '3 credits'
+    expect_status 0
+    output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","lipSync":true,"options":[{"id":"fps","values":[24,30],"default":24}],"prices":[{"options":{"fps":30,"lipSync":true},"estimate":"5 credits"}]}]}]}' |
+        HOME="$home" "$shell" "$cli" storyboard providers 2>&1)
+    status=$?
+    expect_status 0
+    python3 -I -S -B - "$project" <<'PY' || problem "unexpected model options"
+import json, sys
+assert json.load(open(sys.argv[1] + "/storyboard/providers.json"))["providers"][0]["models"] == [
+    {"id": "v2", "lipSync": True, "options": [{"id": "fps", "values": ["24", "30"], "default": "24"}],
+     "prices": [{"options": {"fps": "30", "lipSync": "on"}, "estimate": "5 credits"}]}]
+PY
+    output=$(cd "$home/work dir" && printf '%s' '{"providers":[{"name":"Acme","models":[{"id":"v2","prices":[{"options":{"fps":30},"estimate":"5"}]}]}]}' |
+        HOME="$home" "$shell" "$cli" storyboard providers 2>&1)
+    status=$?
+    [ "$status" -ne 0 ] || problem "accepted a price for an option the model lacks"
     # A batch that was sent can be reported once.
     python3 -I -S -B - "$board" <<'PY'
 import json, sys

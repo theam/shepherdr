@@ -212,19 +212,20 @@ The document has `schema`, a stable project `id`, `settings`, ordered `scenes`, 
 
 ### Resolve reviews
 
-When the director chooses **Send**, one Herdr prompt goes to the active local agent in this checkout. It names the skill, the review IDs and the generations approved, and leaves the details to these commands, which run in the production root:
+When the director chooses **Send**, one Herdr prompt goes to the active local agent in this checkout. It says that a batch of tasks is ready and gives its code. The skill reads the rest with these commands, which run in the production root:
 
 | Command | What it does |
 | --- | --- |
-| `storyboard reviews [ID…]` | Prints those reviews as JSON. Without IDs, the ones the director sent, or every open one with `--all`. Each has the request, the director’s later comments, the moment, the frame and box, and the current state of the scene. |
+| `storyboard batch CODE` | Prints the tasks of a batch as JSON: reviews, scenes to prepare and approved generations with their exact terms. Each is `open` or `closed`, so the agent can come back to it and never repeats a run. It refuses a file whose content doesn’t match the code. |
+| `storyboard reviews [ID…]` | Prints those reviews as JSON. Without IDs, the ones the director sent, or with `--all` also those already handed back. It never lists the ones still waiting to be sent, only how many there are. Each has the request, the director’s later comments, the moment, the frame and box, and the current state of the scene. |
 | `storyboard done ID --message TEXT [--file PATH]` | Hands a review back for validation. `--file` lets the director compare a result. |
-| `storyboard blocked ID --message TEXT` | Hands it back with the reason it couldn’t be done. |
+| `storyboard blocked ID --message TEXT` | Hands it back with the reason it couldn’t be done. Like `done`, it refuses a review the director hasn’t sent. `--requested` is for one that the batch lists or the director asked for in the conversation. |
 | `storyboard take SCENE PATH [--label TEXT]` | Adds a take and puts it in the cut. |
 | `storyboard asset SCENE PATH --role ROLE` | Links a `concept`, `frame`, `reference` or `source`. A new concept keeps the old one as a reference. |
-| `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt` and `--estimate`. |
+| `storyboard method SCENE --provider NAME …` | Proposes a provider, `--model`, `--prompt`, `--estimate`, `--option ID=VALUE` and `--lip-sync on` or `off`. Changing the model, an option or lip sync without a new estimate clears the old one. With `--review ID --message TEXT` it answers a review that needs a new run, which then waits for approval. |
 | `storyboard prepared SCENE --message TEXT` | Reports that a scene the director asked to prepare is ready to approve. `--failed TEXT` says why it isn’t. |
-| `storyboard generated SCENE PATH` | Puts the result of an approved run in the cut. `--failed TEXT` reports why there is none. |
-| `storyboard providers` | Saves the generation tools of the session, read as JSON from standard input. |
+| `storyboard generated SCENE PATH` | Puts the result of an approved run in the cut, adds it to the scene’s generated clips and hands its task to the director to validate, with an optional `--message`. `--failed TEXT` reports why there is none. |
+| `storyboard providers` | Saves the generation tools of the session, with each model’s lip sync, options and prices, read as JSON from standard input. |
 
 `SCENE` is a scene’s ID or number. Each command locks the project, reads the file again, changes only its own fields and replaces it whole, so it can run while the director edits. The agent can also edit `storyboard.json` directly. Shepherdr merges concurrent changes and keeps earlier versions for the director. Only the director closes a review, by accepting it. A rejected one returns in a later batch with a comment. A busy agent’s batch waits in memory for that session. The letters protocol, `open` attachment limits, courier trust settings and hold relationships stay the same.
 
@@ -232,7 +233,7 @@ When there is an `overlay` on a review, optional PNG evidence includes what was 
 
 **Generation Tools → Ask for proposal** sends a `shepherdr.generation-brief/1` message with `authorization` set to `proposalOnly`. It identifies the project, optional scene, provider, output and brief. Only include a local reference when the director selected that option. The agent should respond in the session with a single costed proposal and stop. [Local MCP discovery](MEDIA.md#generation-tools) requires no provider connection.
 
-Paid runs need the director’s approval in Shepherdr. The batch prompt lists each approved scene with its provider, model, prompt and estimate, for one run with no retry or variation. No field of `storyboard.json` approves anything. Outside a batch, the skills tell agents to propose a method and wait. These instructions guide agent behavior. The storyboard helper has no provider credentials or generation interface and cannot enforce spending through other tools.
+Paid runs need the director’s approval in Shepherdr. The batch lists each approved scene with its provider, model, options, prompt and estimate, for one run with no retry or variation. Only a batch whose code the director’s message gives counts, and the code is a digest of its content. No field of `storyboard.json` approves anything. Outside a batch, the skills tell agents to propose a method and wait. These instructions guide agent behavior. The storyboard helper has no provider credentials or generation interface and cannot enforce spending through other tools.
 
 ## Compass
 

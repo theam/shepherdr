@@ -71,24 +71,84 @@ public struct MediaReference: Codable, Hashable, Sendable, Identifiable {
 /// edit this file, so Shepherdr keeps approvals on this Mac, tied to these exact values.
 public struct MediaGeneration: Codable, Hashable, Sendable {
     public static let blender = "Blender"
+    /// Free form: the prompt describes an edit that the agent makes with its own tools, such as
+    /// putting two clips together with a chroma key.
+    public static let agent = "Agent"
     public var provider: String
     public var model: String?
     public var prompt: String?
     /// The agent's price for one run, with its unit, such as "35 credits".
     public var estimate: String?
+    /// What else the model lets you choose, such as resolution, by the ID the agent reported.
+    public var options: [String: String]?
     public var sent: String?
     public var done: String?
     public var problem: String?
 
-    public init(provider: String, model: String? = nil, prompt: String? = nil, estimate: String? = nil) {
+    public init(provider: String, model: String? = nil, prompt: String? = nil, estimate: String? = nil,
+                options: [String: String]? = nil) {
+        self.options = options
         self.provider = provider
         self.model = model
         self.prompt = prompt
         self.estimate = estimate
     }
 
-    public var isLocal: Bool { provider == Self.blender }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+        prompt = try c.decodeIfPresent(String.self, forKey: .prompt)
+        estimate = try c.decodeIfPresent(String.self, forKey: .estimate)
+        options = try c.decodeIfPresent([String: LooseText].self, forKey: .options)?.mapValues(\.text)
+        sent = try c.decodeIfPresent(String.self, forKey: .sent)
+        done = try c.decodeIfPresent(String.self, forKey: .done)
+        problem = try c.decodeIfPresent(String.self, forKey: .problem)
+    }
+
+    public var isAgent: Bool { provider == Self.agent }
+    /// Made on this Mac, so there is no price to approve.
+    public var isLocal: Bool { provider == Self.blender || isAgent }
+    /// Only the prompt says what an agent’s edit is.
+    public var lacksBrief: Bool { isAgent && prompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false }
     public var isRunning: Bool { sent != nil && done == nil && problem == nil }
+    /// Nobody ran it yet: it's there for the director to approve.
+    public var isProposal: Bool { sent == nil && done == nil && problem == nil }
+}
+
+/// A clip that a run produced, and how. It stays when another clip replaces it in the cut.
+public struct MediaGenerated: Codable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let path: String
+    public let generation: MediaGeneration
+    public let lipSync: Bool?
+
+    public init(id: String = UUID().uuidString, path: String, generation: MediaGeneration, lipSync: Bool? = nil) {
+        self.id = id
+        self.path = path
+        self.generation = generation
+        self.lipSync = lipSync
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        path = try c.decode(String.self, forKey: .path)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? path
+        generation = try c.decode(MediaGeneration.self, forKey: .generation)
+        lipSync = try c.decodeIfPresent(Bool.self, forKey: .lipSync)
+    }
+}
+
+/// Agents write 24 or true as often as "24" or "on".
+private struct LooseText: Decodable {
+    let text: String
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let value = try? c.decode(Bool.self) { text = value ? "on" : "off" }
+        else if let value = try? c.decode(Int.self) { text = String(value) }
+        else if let value = try? c.decode(Double.self) { text = String(value) }
+        else { text = try c.decode(String.self) }
+    }
 }
 
 /// The director asked the agent to get a scene ready to generate: its prompt, pictures, model
@@ -107,14 +167,82 @@ public struct MediaPreparation: Codable, Hashable, Sendable {
 /// which tools its session has.
 public struct MediaProviders: Codable, Hashable, Sendable {
     public static let path = "storyboard/providers.json"
-    public struct Model: Codable, Hashable, Sendable, Identifiable {
+    /// Something the model lets you choose. Without a default, the provider decides.
+    public struct Option: Codable, Hashable, Sendable, Identifiable {
         public let id: String
         public let name: String?
+        public let values: [String]
+        public let `default`: String?
+        public init(id: String, name: String? = nil, values: [String], default: String? = nil) {
+            self.id = id
+            self.name = name
+            self.values = values
+            self.default = `default`
+        }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            name = try c.decodeIfPresent(String.self, forKey: .name)
+            values = try c.decode([LooseText].self, forKey: .values).map(\.text)
+            `default` = try c.decodeIfPresent(LooseText.self, forKey: .default)?.text
+        }
+    }
+    /// The price of one run with these choices. `lipSync` is on or off.
+    public struct Price: Codable, Hashable, Sendable {
+        public let options: [String: String]
+        public let estimate: String
+        public init(_ options: [String: String], _ estimate: String) {
+            self.options = options
+            self.estimate = estimate
+        }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            options = try c.decode([String: LooseText].self, forKey: .options).mapValues(\.text)
+            estimate = try c.decode(LooseText.self, forKey: .estimate).text
+        }
+    }
+    public struct Model: Codable, Hashable, Sendable, Identifiable {
+        public static let lipSyncKey = "lipSync"
+        public let id: String
+        public let name: String?
+        /// One run with the defaults and no lip sync.
         public let estimate: String?
-        public init(id: String, name: String? = nil, estimate: String? = nil) {
+        /// None when the agent couldn't tell.
+        public let lipSync: Bool?
+        public let options: [Option]?
+        public let prices: [Price]?
+        public init(id: String, name: String? = nil, estimate: String? = nil, lipSync: Bool? = nil, options: [Option]? = nil, prices: [Price]? = nil) {
             self.id = id
             self.name = name
             self.estimate = estimate
+            self.lipSync = lipSync
+            self.options = options
+            self.prices = prices
+        }
+
+        /// The choices this model also has, to carry over from another one.
+        public func keeping(_ chosen: [String: String]?) -> [String: String]? {
+            let kept = (chosen ?? [:]).filter { key, value in options?.contains { $0.id == key && $0.values.contains(value) } == true }
+            return kept.isEmpty ? nil : kept
+        }
+
+        /// None rather than a guess: a price for other choices would mislead an approval.
+        public func estimate(_ chosen: [String: String]?, lipSync wantsLipSync: Bool) -> String? {
+            let known = options ?? [], chosen = chosen ?? [:]
+            guard chosen.allSatisfy({ key, value in known.contains { $0.id == key && $0.values.contains(value) } }),
+                  !wantsLipSync || lipSync != false else { return nil }
+            var terms = Dictionary(known.compactMap { item in item.default.map { (item.id, $0) } }, uniquingKeysWith: { first, _ in first })
+            terms.merge(chosen) { $1 }
+            terms[Self.lipSyncKey] = wantsLipSync ? "on" : "off"
+            let matches = (prices ?? []).filter { price in
+                price.options.allSatisfy { terms[$0.key] == $0.value } && (!wantsLipSync || price.options[Self.lipSyncKey] != nil)
+            }
+            if let detail = matches.map(\.options.count).max() {
+                let best = Set(matches.filter { $0.options.count == detail }.map(\.estimate))
+                return best.count == 1 ? best.first : nil
+            }
+            let isDefault = chosen.allSatisfy { key, value in known.contains { $0.id == key && $0.default == value } }
+            return isDefault && !wantsLipSync ? estimate : nil
         }
     }
     public struct Provider: Codable, Hashable, Sendable, Identifiable {
@@ -175,6 +303,13 @@ extension MediaShot {
         return concept
     }
 
+    /// The cut already has a clip here. From then on changes go through reviews, and the agent
+    /// decides whether they need another generation.
+    public var hasClip: Bool {
+        guard let selected else { return false }
+        return MediaKind.detect(selected.path) == .video || generations?.contains { $0.path == selected.path } == true
+    }
+
     /// A scene has one concept. A new one keeps the old as a reference.
     public mutating func assign(_ role: MediaReference.Role, to id: String) {
         guard var list = assets, let index = list.firstIndex(where: { $0.id == id }) else { return }
@@ -186,11 +321,13 @@ extension MediaShot {
     /// The approval covers these exact values. Any later edit asks the director again.
     public var generationFingerprint: String? {
         guard let generation else { return nil }
-        struct Terms: Encodable { let scene, provider: String; let model, prompt, estimate: String?; let duration: MediaTime; let inputs: [String] }
+        struct Terms: Encodable { let scene, provider: String; let model, prompt, estimate: String?; let duration: MediaTime; let inputs: [String]
+            let lipSync: Bool?; let options: [String: String]? }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let terms = Terms(scene: id, provider: generation.provider, model: generation.model, prompt: generation.prompt,
-                          estimate: generation.estimate, duration: duration, inputs: (assets ?? []).map { "\($0.kind.rawValue) \($0.path)" })
+                          estimate: generation.estimate, duration: duration, inputs: (assets ?? []).map { "\($0.kind.rawValue) \($0.path)" },
+                          lipSync: lipSync == true ? true : nil, options: generation.options?.isEmpty == false ? generation.options : nil)
         return (try? encoder.encode(terms)).map(MediaFiles.hash)
     }
 

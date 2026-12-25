@@ -141,20 +141,54 @@ struct MediaSyncTests {
         #expect(note.stage == .pending)
     }
 
-    @Test func aBatchCarriesIDsAndOnlyTheApprovedRuns() throws {
+    @Test func aBatchIsAShortMessageThatNamesExactlyOneFile() throws {
+        func text(_ batch: MediaBatch) throws -> String { String(decoding: try batch.packet(projectID: "demo").document, as: UTF8.self) }
         let notes = (1...9).map { MediaReview(text: "SECRET \($0) " + String(repeating: "abc", count: 4_000), shotID: "a", source: nil, time: .zero) }
-        let text = try MediaBatch(reviews: notes).prompt(projectID: "demo")
-        for note in notes { #expect(text.contains(note.id)) }
-        #expect(!text.contains("SECRET") && text.utf8.count < 4_000 && text.contains("Do not spend credits"))
-        var shot = MediaShot(id: "s", title: "S")
+        let packet = try MediaBatch(reviews: notes).packet(projectID: "demo")
+        let document = String(decoding: packet.document, as: UTF8.self)
+        for note in notes { #expect(document.contains(note.id)) }
+        #expect(!document.contains("SECRET") && document.contains(#""generations" : ["#))
+        #expect(packet.message.hasPrefix("New batch of tasks is ready in the storyboard: 9 reviews.\n"))
+        #expect(packet.message.contains("storyboard batch \(packet.code)`") && packet.message.contains("shepherdr-storyboard-review skill"))
+        #expect(packet.message.utf8.count < 400 && !packet.message.contains("SECRET"))
+        #expect(packet.code.count == 16 && MediaFiles.hash(packet.document).hasPrefix(packet.code))
+        var shot = MediaShot(id: "s", number: "s07", title: "S")
         shot.generation = MediaGeneration(provider: "Acme", model: "v2", prompt: "Rain", estimate: "3 credits")
-        let paid = try MediaBatch(reviews: [], generations: [shot]).prompt(projectID: "demo")
-        #expect(paid.contains("exactly 1 generation") && paid.contains("Acme") && !paid.contains("Do not spend credits"))
-        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: []).prompt(projectID: "demo") }
-        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: notes + notes).prompt(projectID: "demo") }
+        shot.assets = [MediaReference(path: "first.png", role: .frame)]
+        let run = MediaRun(shot, cutID: "")
+        let paid = try text(MediaBatch(reviews: [], generations: [run]))
+        #expect(paid.contains("Acme") && paid.contains("3 credits") && paid.contains(run.reviews[0].id) && paid.contains("first.png"))
+        #expect(paid.contains(#""lipSync" : false"#))
+        #expect(MediaBatch(reviews: [notes[0]], generations: [run], preparations: [shot]).summary ==
+            "New batch of tasks is ready in the storyboard: 1 review, 1 scene to prepare, and 1 approved generation.")
+        shot.lipSync = true
+        shot.generation?.options = ["resolution": "1080p"]
+        for text in [try text(MediaBatch(reviews: [], generations: [MediaRun(shot, cutID: "")])), try text(MediaBatch(reviews: [], preparations: [shot]))] {
+            #expect(text.contains(#""lipSync" : true"#) && text.contains(#""resolution" : "1080p""#))
+        }
+        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: []).packet(projectID: "demo") }
+        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: notes + notes).packet(projectID: "demo") }
         var closed = notes[0]
         closed.accept()
-        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: [closed]).prompt(projectID: "demo") }
+        #expect(throws: MediaProblem.self) { try MediaBatch(reviews: [closed]).packet(projectID: "demo") }
+    }
+
+    /// Several attempts at a clip are one conversation, until the director accepts it.
+    @Test func anotherRunContinuesTheSameTask() {
+        var shot = MediaShot(id: "s", title: "S")
+        shot.generation = MediaGeneration(provider: "Acme", model: "v2", estimate: "3 credits")
+        var task = MediaRun(shot, cutID: "").reviews[0]
+        #expect(task.isGeneration && task.wholeScene == true && task.text == "Generate the clip · Acme · v2 · 3 credits")
+        // An edit by the agent has no terms, only what the director described.
+        var edit = shot
+        edit.generation = MediaGeneration(provider: MediaGeneration.agent, prompt: "Singer over the skyline, chroma key")
+        #expect(MediaRun(edit, cutID: "").reviews[0].text == "Edit the clip · Singer over the skyline, chroma key")
+        task.markSent()
+        task.done = "2026-01-01T00:00:00Z"
+        let again = MediaRun(shot, continuing: [task], cutID: "").reviews[0]
+        #expect(again.id == task.id && again.stage == .pending && again.comments?.map(\.text) == [task.text])
+        task.reopen(with: "Slower")
+        #expect(MediaRun(shot, continuing: [task], cutID: "").reviews[0].comments?.map(\.text) == ["Slower"])
     }
 
     /// The agent can publish at any moment. A stamp must never vouch for a file we didn't load.
@@ -184,6 +218,31 @@ struct MediaSyncTests {
         #expect(try await repo.synchronize(start, base: base.document, writing: false).stamp == MediaFiles.Stamp(url))
     }
 
+    @Test func aPriceIsShownOnlyForTheChoicesItCovers() throws {
+        let data = Data("""
+        {"providers":[{"name":"Acme","models":[{"id":"v2","estimate":"35","lipSync":true,
+          "options":[{"id":"resolution","values":["720p","1080p"],"default":"720p"},{"id":"fps","values":[24,30]}],
+          "prices":[{"options":{"resolution":"1080p"},"estimate":"50"},{"options":{"resolution":"1080p","lipSync":true},"estimate":"60"},
+                    {"options":{"resolution":"1080p","fps":30,"lipSync":"on"},"estimate":"70"}]},{"id":"mute","estimate":"9","lipSync":false}]}]}
+        """.utf8)
+        let models = try #require(try JSONDecoder().decode(MediaProviders.self, from: data).providers.first?.models)
+        let model = models[0]
+        #expect(model.estimate(nil, lipSync: false) == "35")
+        #expect(model.estimate(["resolution": "720p"], lipSync: false) == "35")
+        #expect(model.estimate(["resolution": "1080p"], lipSync: false) == "50")
+        #expect(model.estimate(["resolution": "1080p"], lipSync: true) == "60")
+        #expect(model.estimate(["resolution": "1080p", "fps": "30"], lipSync: true) == "70")
+        // Never a price that leaves something out.
+        #expect(model.estimate(nil, lipSync: true) == nil)
+        #expect(model.estimate(["fps": "30"], lipSync: false) == nil)
+        #expect(model.estimate(["resolution": "8K"], lipSync: false) == nil)
+        #expect(models[1].estimate(nil, lipSync: true) == nil && models[1].estimate(nil, lipSync: false) == "9")
+        #expect(model.keeping(["resolution": "1080p", "fps": "60", "seed": "1"]) == ["resolution": "1080p"])
+        // Agents write numbers and booleans by hand too.
+        let run = try JSONDecoder().decode(MediaGeneration.self, from: Data(#"{"provider":"Acme","options":{"fps":24,"audio":true}}"#.utf8))
+        #expect(run.options == ["fps": "24", "audio": "on"])
+    }
+
     @Test func approvalTermsChangeWithAnythingThatChangesTheRun() {
         var shot = MediaShot(id: "s", title: "S")
         #expect(shot.generationFingerprint == nil)
@@ -197,6 +256,10 @@ struct MediaSyncTests {
         #expect(changed { $0.generation?.prompt = "Snow" })
         #expect(changed { $0.generation?.estimate = "9 credits" })
         #expect(changed { $0.duration = MediaTime(seconds: 9) })
+        #expect(changed { $0.lipSync = true })
+        #expect(!changed { $0.lipSync = true })
+        #expect(changed { $0.generation?.options = ["resolution": "1080p"] })
+        #expect(changed { $0.generation?.options = ["resolution": "720p"] })
         #expect(changed { $0.assets = [MediaReference(id: "a", path: "ref.png"), MediaReference(id: "b", path: "two.png")] })
         #expect(changed { $0.assign(.concept, to: "a") })
         #expect(changed { $0.assign(.concept, to: "b") })

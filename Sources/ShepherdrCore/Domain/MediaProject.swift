@@ -104,6 +104,11 @@ public struct MediaShot: Codable, Hashable, Sendable, Identifiable {
     public var card: String?
     public var generation: MediaGeneration?
     public var preparation: MediaPreparation?
+    /// Someone speaks on camera and their lips must follow the voice. It belongs to the scene,
+    /// so it survives a change of model. None until someone decides.
+    public var lipSync: Bool?
+    /// Every clip a run produced for this scene, newest first, with the terms it was made with.
+    public var generations: [MediaGenerated]?
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -125,6 +130,8 @@ public struct MediaShot: Codable, Hashable, Sendable, Identifiable {
         card = try c.decodeIfPresent(String.self, forKey: .card)
         generation = try c.decodeIfPresent(MediaGeneration.self, forKey: .generation)
         preparation = try c.decodeIfPresent(MediaPreparation.self, forKey: .preparation)
+        lipSync = try c.decodeIfPresent(Bool.self, forKey: .lipSync)
+        generations = try c.decodeIfPresent([MediaGenerated].self, forKey: .generations)
     }
 
     public init(id: String = UUID().uuidString, number: String? = nil, title: String, notes: String = "", group: String? = nil,
@@ -328,6 +335,14 @@ public struct MediaProject: Codable, Equatable, Sendable {
                         && ($0.card?.utf8.count ?? 0) <= 2_048 && $0.duration.value > 0 && $0.take.map(valid) != false
                   }) else {
                 throw MediaProblem("Invalid or duplicate scene number, reference or version in \(shot.code).")
+            }
+            let clips = shot.generations ?? []
+            guard Set(clips.map(\.id)).count == clips.count, clips.allSatisfy({ $0.id.isMediaID && MediaFiles.isRelative($0.path) && MediaKind.detect($0.path) != nil }) else {
+                throw MediaProblem("Invalid or duplicate generated clip in \(shot.code).")
+            }
+            let options = shot.generation?.options ?? [:]
+            guard options.count <= 32, options.allSatisfy({ $0.key.isMediaID && $0.value.isMediaID }) else {
+                throw MediaProblem("Invalid generation options in \(shot.code). Use up to 32 short values.")
             }
             guard shot.id.isMediaID, !shot.title.isEmpty, shot.duration.isValid, shot.duration.value > 0,
                   shot.takes.allSatisfy(valid), Set(shot.takes.map(\.id)).count == shot.takes.count,

@@ -158,6 +158,27 @@ public actor MediaRepository {
         return project
     }
 
+    /// Only for the moment of a delivery: a batch nobody received must not stay in the project.
+    public func publish(_ packet: MediaBatch.Packet) throws {
+        try inBatches { try MediaFiles.write(packet.document, as: "\(packet.code).json", in: $0, exclusive: false) }
+    }
+
+    public func withdraw(_ packet: MediaBatch.Packet) {
+        try? inBatches { _ = unlinkat($0, "\(packet.code).json", 0) }
+    }
+
+    private func inBatches(_ body: (Int32) throws -> Void) throws {
+        var folder = open(root.path, O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        guard folder >= 0 else { throw MediaProblem("The project folder is unavailable.") }
+        defer { close(folder) }
+        for name in MediaBatch.folder.split(separator: "/") {
+            let next = try directory(String(name), in: folder)
+            close(folder)
+            folder = next
+        }
+        try body(folder)
+    }
+
     /// The director chose the version on screen over a missing or invalid file.
     public func overwrite(_ project: MediaProject) throws -> String {
         try project.validate()

@@ -1,6 +1,14 @@
 import SwiftUI
 import ShepherdrCore
 
+extension MediaGenerated {
+    var terms: String {
+        let options = (generation.options ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
+        return ([generation.provider, generation.model, lipSync == true ? "lip sync" : nil].compactMap { $0 } + options
+            + [generation.estimate].compactMap { $0 }).joined(separator: " · ")
+    }
+}
+
 extension MediaReview.Stage {
     var label: String {
         switch self {
@@ -50,13 +58,19 @@ extension MediaStudio.Lane {
     }
 }
 
+extension MediaStudio {
+    /// The color of its place in the queue. One that a decided run will answer follows that run.
+    func tint(of note: MediaReview) -> Color { (lane(of: note) ?? (note.stage == .accepted ? nil : .send))?.tint ?? note.stage.tint }
+}
+
 /// A review on the timeline. Hollow when its picture was replaced and only the moment remains.
 struct MediaReviewMark: View {
     let note: MediaReview
     let exact: Bool
+    let tint: Color
     var body: some View {
-        Circle().fill(exact ? note.stage.tint : Theme.background)
-            .overlay(Circle().strokeBorder(exact ? Theme.background : note.stage.tint, lineWidth: 2))
+        Circle().fill(exact ? tint : Theme.background)
+            .overlay(Circle().strokeBorder(exact ? Theme.background : tint, lineWidth: 2))
             .frame(width: 11, height: 11)
     }
 }
@@ -70,6 +84,7 @@ struct MediaInspector: View {
     @ViewState private var showsTakes = true
     @ViewState private var showsFiles = true
     @ViewState private var showsHistory = false
+    @ViewState private var showsClips = false
     @ViewState private var showsGeneration = true
     private var playback: MediaPlayback { studio.playback }
     private var currentShot: MediaShot? {
@@ -112,9 +127,15 @@ struct MediaInspector: View {
         if studio.surface == .source, let source = playback.a { sourceInfo(source) }
         if let shot = currentShot {
             sceneReviews(shot)
-            section("GENERATE", isOn: $showsGeneration) { MediaGenerationPanel(model: model, studio: studio, shot: shot).id(shot.id) }
+            if let state = studio.scheduled(shot) {
+                Divider()
+                MediaScheduledRun(studio: studio, shot: shot, state: state)
+            }
+            // With a clip in the cut, changes are reviews. This returns when the agent proposes another run.
+            if studio.showsGeneration(shot) { section(shot.hasClip ? "NEW GENERATION" : "GENERATE", isOn: $showsGeneration) { MediaGenerationPanel(model: model, studio: studio, shot: shot).id(shot.id) } }
             section("PICTURES AND FILES · \(shot.assets?.count ?? 0)", isOn: $showsFiles) { files(shot) }
             section("TAKES · \(shot.takes.count)", isOn: $showsTakes) { takes(shot) }
+            if let clips = shot.generations, !clips.isEmpty { section("GENERATED CLIPS · \(clips.count)", isOn: $showsClips) { generated(clips, of: shot) } }
             section("PREVIOUS EDITS · \(shot.versions?.count ?? 0)", isOn: $showsHistory) { history(shot) }
             closed(studio.acceptedReviews.filter(shot.owns), proposals.filter { item in
                 item.shotID == shot.id || studio.project.reviews.contains { $0.id == item.reviewID && shot.owns($0) }
@@ -345,6 +366,45 @@ struct MediaInspector: View {
         }
     }
 
+    /// What each run gave and what it was asked for, whether or not the clip is still in the cut.
+    private func generated(_ clips: [MediaGenerated], of shot: MediaShot) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ForEach(clips) { clip in
+                let take = shot.takes.first { $0.path == clip.path } ?? MediaTake(id: clip.id, path: clip.path)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        Button { studio.select(shot, take: take) } label: {
+                            HStack(spacing: 7) {
+                                MediaPoster(root: studio.root, path: clip.path, time: take.inPoint, generation: studio.assetGeneration)
+                                    .frame(width: 50, height: 33)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text((clip.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+                                        .foregroundStyle(playback.a?.take.path == clip.path ? Theme.cyan : Theme.text)
+                                    if clip.path == shot.selected?.path { Text("IN CUT").font(Theme.mono(9, .bold)).foregroundStyle(Theme.phosphor) }
+                                }
+                                Spacer(minLength: 0)
+                            }.contentShape(Rectangle())
+                        }.buttonStyle(.plain).help(clip.path)
+                        if studio.canCompare, clip.path != (playback.isCut ? shot.selected?.path : playback.a?.take.path) {
+                            Button("B") { studio.compare(with: .init(take: take, in: shot) ?? .init(file: take)) }
+                                .buttonStyle(ConsoleButtonStyle(tint: Theme.cyan, compact: true)).help("Compare with this clip")
+                        }
+                    }
+                    detail(clip.terms + day(clip.generation.done ?? clip.generation.sent))
+                    if let prompt = clip.generation.prompt { Text(prompt).lineLimit(3).textSelection(.enabled).help(prompt) }
+                }
+                .contextMenu {
+                    if let prompt = clip.generation.prompt {
+                        Button("Copy Prompt") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(prompt, forType: .string)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func history(_ scene: MediaShot) -> some View {
         let versions = scene.versions ?? []
         return VStack(alignment: .leading, spacing: 9) {
@@ -391,7 +451,10 @@ struct MediaInspector: View {
                 Spacer()
                 MediaIcon("plus.bubble", "Review the whole scene", tint: Theme.cyan) { studio.reviewScene(shot) }
             }
-            if notes.isEmpty { detail("Press R on a paused frame, or use + for the whole scene.") }
+            if notes.isEmpty {
+                detail(shot.hasClip ? "To change this clip, press R on a paused frame or use + for the whole scene. The agent fixes it or proposes another generation." :
+                    "Press R on a paused frame, or use + for the whole scene.")
+            }
             ForEach(notes) { row($0) }
         }
     }
@@ -464,14 +527,15 @@ struct MediaInspector: View {
 
     private func row(_ note: MediaReview) -> some View {
         Button { studio.focusReview(note) } label: {
+            let proposed = studio.proposal(for: note) != nil
             HStack(alignment: .top, spacing: 8) {
-                Image(systemName: studio.isQueued(note) ? "tray.and.arrow.up" : note.stage.symbol).foregroundStyle(note.stage.tint).frame(width: 14)
+                Image(systemName: studio.isQueued(note) ? "tray.and.arrow.up" : note.isGeneration ? "wand.and.stars" : note.stage.symbol).foregroundStyle(proposed ? Theme.phosphor : note.stage.tint).frame(width: 14)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(note.comments?.last?.text ?? note.text).lineLimit(3).multilineTextAlignment(.leading)
                     HStack(spacing: 5) {
                         Text(location(note)).foregroundStyle(Theme.cyan)
-                        Text(studio.isQueued(note) ? "Queued" : note.stage == .accepted ? "Accepted\(day(note.resolved))" : note.stage.label)
-                            .foregroundStyle(note.stage.tint)
+                        Text(studio.isQueued(note) ? "Queued" : note.stage == .accepted ? "Accepted\(day(note.resolved))" : proposed ? "New run to approve" : note.stage.label)
+                            .foregroundStyle(proposed ? Theme.phosphor : note.stage.tint)
                     }.font(Theme.mono(9.5)).lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -520,8 +584,9 @@ struct MediaInspector: View {
     @ViewBuilder private func reviewDetail(_ note: MediaReview) -> some View {
         let queued = studio.isQueued(note)
         HStack {
-            Label(queued ? "Queued" : note.stage.label, systemImage: note.stage.symbol)
-                .font(Theme.mono(10.5, .bold)).foregroundStyle(note.stage.tint)
+            let proposed = studio.proposal(for: note) != nil
+            Label(queued ? "Queued" : proposed ? "New run to approve" : note.stage.label, systemImage: proposed ? "wand.and.stars" : note.stage.symbol)
+                .font(Theme.mono(10.5, .bold)).foregroundStyle(proposed ? Theme.phosphor : note.stage.tint)
             Spacer()
             if note.stage == .pending {
                 MediaIcon("pencil", "Edit review") { studio.editReview(note) }.disabled(queued)
@@ -541,13 +606,19 @@ struct MediaInspector: View {
                 }
             }.padding(.leading, 9).overlay(alignment: .leading) { Rectangle().fill(Theme.line).frame(width: 2) }
         }
+        if let shot = studio.proposal(for: note) {
+            // Under Scene the same panel is right below.
+            if studio.inspector == .queue { MediaGenerationPanel(model: model, studio: studio, shot: shot).id(shot.id) }
+        }
         if note.stage == .done || note.stage == .blocked { verdict(note) }
         if note.stage == .accepted {
             Button("REOPEN") { studio.reopen(note) }.buttonStyle(ConsoleButtonStyle(tint: Theme.dim, compact: true))
         }
         if note.stage == .sent && !queued {
-            detail("The agent is working on it. The storyboard updates by itself.")
-            Button("Send again with the next batch") { studio.reopen(note) }.buttonStyle(.plain).foregroundStyle(Theme.cyan)
+            let generating = note.isGeneration && studio.project.shots.contains { $0.generation?.isRunning == true && $0.owns(note) }
+            detail(generating ? "The agent is generating it. The clip appears in the cut and waits here for your verdict." :
+                "The agent is working on it. The storyboard updates by itself.")
+            if !generating { Button("Send again with the next batch") { studio.reopen(note) }.buttonStyle(.plain).foregroundStyle(Theme.cyan) }
         }
         Divider()
         detail(location(note) + (studio.place(of: note).map { $0.exact || note.wholeScene == true } == false ? " · the picture changed since" : ""))
@@ -582,10 +653,16 @@ struct MediaInspector: View {
                     .disabled(comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel") { studio.rejections[note.id] = nil }.buttonStyle(.plain).foregroundStyle(Theme.dim)
             }
-            detail("Goes out with the next batch. Then the next review opens.")
+            detail(note.isGeneration ? "Goes out with the next batch, without leave to spend. The agent proposes another run for you to approve." :
+                "Goes out with the next batch. Then the next review opens.")
         } else {
             HStack {
-                Button("ACCEPT") { studio.accept(note) }.buttonStyle(ConsoleButtonStyle(prominent: true))
+                if let shot = studio.proposal(for: note) {
+                    Button(shot.hasClip ? "KEEP CURRENT CLIP" : "DROP THIS RUN") { studio.declineProposal(of: shot.id) }
+                        .buttonStyle(ConsoleButtonStyle(tint: Theme.dim))
+                } else {
+                    Button("ACCEPT") { studio.accept(note) }.buttonStyle(ConsoleButtonStyle(prominent: true))
+                }
                 Button("REJECT…") { studio.rejections[note.id] = "" }.buttonStyle(ConsoleButtonStyle(tint: Theme.amber))
             }.help("The next review to validate opens after your verdict")
         }
@@ -884,9 +961,11 @@ struct MediaBatchSheet: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(shot.code) · \(shot.title)").lineLimit(1)
                 Text([shot.generation?.provider, shot.generation?.model].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(Theme.cyan)
+                let details = shot.generationDetails(studio.generationModel(of: shot))
+                if !details.isEmpty { Text(details).foregroundStyle(Theme.dim).fixedSize(horizontal: false, vertical: true) }
             }.font(Theme.mono(11))
             Spacer()
-            Text(shot.generation?.isLocal == true ? "On this Mac" : shot.generation?.estimate ?? "Price unknown")
+            Text(shot.generation?.isAgent == true ? "No cost" : shot.generation?.isLocal == true ? "On this Mac" : shot.generation?.estimate ?? "Price unknown")
                 .font(Theme.mono(11, .semibold)).foregroundStyle(shot.generation?.isLocal == true ? Theme.dim : Theme.amber)
             MediaIcon("minus.circle", "Withdraw this approval", tint: Theme.amber) { studio.revoke(shot) }
         }

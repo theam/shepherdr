@@ -141,6 +141,7 @@ def publish(data):
 
 LIMIT = 16 * 1024 * 1024
 PROVIDERS = "storyboard/providers.json"
+BATCHES = "storyboard/batches"
 ROLES = ("concept", "frame", "reference", "source")
 
 
@@ -276,7 +277,82 @@ def brief(shot):
     return compact(dict(id=shot["id"], number=code(shot), title=shot.get("title"), notes=shot.get("notes"), group=shot.get("group"),
                         duration=seconds(shot["duration"]), card=shot.get("card"), effects=shot.get("effects"), takes=takes,
                         concept=assets["concept"][0] if assets["concept"] else None, frames=assets["frame"],
-                        references=assets["reference"], sources=assets["source"], generation=shot.get("generation")))
+                        references=assets["reference"], sources=assets["source"], lipSync=shot.get("lipSync"), generation=shot.get("generation"), generations=shot.get("generations")))
+
+
+def show_batch(args):
+    """The tasks of one press of Send. Its code is the digest of the file, so nobody can add to it."""
+    if not re.fullmatch(r"[0-9a-f]{16}", args.code):
+        raise ValueError("Give the code of the batch, as the director's message has it.")
+    path = os.path.join(BATCHES, args.code + ".json")
+    try:
+        source = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise ValueError(f"There is no batch {args.code} in this folder. Ask the director to send it again.")
+    with os.fdopen(source, "rb") as stream:
+        data = stream.read(LIMIT + 1)
+    if hashlib.sha256(data).hexdigest()[:16] != args.code:
+        raise ValueError(f"{path} isn't what the director sent: its content changed. Do nothing in it and tell the director.")
+    batch = json.loads(data)
+    if batch.get("schema") != "shepherdr.batch/1":
+        raise ValueError("This batch needs newer agent tools. Tell the director to update them in Settings, Agents.")
+
+    # Shepherdr writes down the delivery just after the message arrives.
+    turns = {item["id"]: item["round"] for item in batch["reviews"]}
+    turns.update((task["id"], task["round"]) for item in batch["generations"] for task in item["reviews"])
+
+    def recorded(name):
+        note = notes.get(name)
+        count = len((note or {}).get("comments") or [])
+        return note is not None and (count > turns[name] or count == turns[name] and stage(note) != "pending")
+
+    def preparation(item):
+        task = (shots.get(item["sceneID"]) or {}).get("preparation") or {}
+        return task if (task.get("sent") or "") >= batch["created"] else None
+
+    limit = time.monotonic() + 5
+    while True:
+        board, _ = load()
+        if board["id"] != batch["projectID"]:
+            raise ValueError("That batch belongs to another project.")
+        notes = {note["id"]: note for note in board.get("reviews", [])}
+        shots = {shot["id"]: shot for shot in board.get("scenes", [])}
+        if all(map(recorded, turns)) and all(map(preparation, batch["preparations"])) or time.monotonic() > limit:
+            break
+        time.sleep(0.1)
+
+    def current(name):
+        # Another round, a verdict or a deletion ends this batch's claim on the task.
+        note = notes.get(name)
+        return note is not None and len(note.get("comments") or []) == turns[name] and stage(note) in ("pending", "sent")
+
+    def running(task):
+        return bool(task) and task.get("sent") is not None and task.get("done") is None and task.get("problem") is None
+
+    def state(is_open):
+        return "open" if is_open else "closed"
+
+    def terms(item):
+        return {key: value for key, value in item.items() if key not in ("reviews", "scene")}
+
+    items, scenes = describe(board, [notes[item["id"]] for item in batch["reviews"] if item["id"] in notes])
+    reviews = [dict(item, state=state(current(item["id"]))) for item in items]
+    preparations, generations = [], []
+    for item in batch["preparations"]:
+        preparations.append(dict(terms(item), number=item["scene"], state=state(running(preparation(item)))))
+    for item in batch["generations"]:
+        shot = shots.get(item["sceneID"])
+        # Only a run that is certainly unfinished is open: repeating one costs money.
+        answers = [task["id"] for task in item["reviews"]]
+        ready = shot is not None and running(shot.get("generation")) and any(current(name) and stage(notes[name]) == "sent" for name in answers)
+        generations.append(dict(terms(item), number=item["scene"], answers=answers, state=state(ready)))
+    for item in batch["preparations"] + batch["generations"]:
+        if item["sceneID"] in shots:
+            scenes.setdefault(item["sceneID"], brief(shots[item["sceneID"]]))
+    tasks = reviews + preparations + generations
+    print(json.dumps(dict(batch=args.code, project=board["id"], instructions=batch["instructions"], open=sum(t["state"] == "open" for t in tasks),
+                          reviews=reviews, preparations=preparations, generations=generations, scenes=list(scenes.values())),
+                     indent=2, ensure_ascii=False))
 
 
 def show_reviews(args):
@@ -284,8 +360,17 @@ def show_reviews(args):
     if args.ids:
         notes = [find_review(board, name) for name in args.ids]
     else:
-        wanted = ("pending", "sent", "blocked", "done") if args.all else ("sent",)
+        wanted = ("sent", "blocked", "done") if args.all else ("sent",)
         notes = [note for note in board.get("reviews", []) if stage(note) in wanted]
+        # Drafts stay out of sight, so nobody works on them early.
+        drafts = sum(stage(note) == "pending" for note in board.get("reviews", []))
+        if drafts:
+            print(f"{drafts} not sent yet and left out. Leave them until the director sends them.", file=sys.stderr)
+    items, scenes = describe(board, notes)
+    print(json.dumps(dict(project=board["id"], reviews=items, scenes=list(scenes.values())), indent=2, ensure_ascii=False))
+
+
+def describe(board, notes):
     scenes, items = {}, []
     for note in notes:
         target = note.get("shotID")
@@ -295,7 +380,7 @@ def show_reviews(args):
         source = note.get("source") or {}
         frame = note.get("frameSHA256")
         items.append(compact(dict(
-            id=note["id"], stage=stage(note), request=note["text"],
+            id=note["id"], stage=stage(note), request=note["text"], generation=note.get("generation"),
             comments=[c["text"] for c in note.get("comments") or []],
             replies=[compact(dict(message=r["message"], path=r.get("path"))) for r in note.get("replies") or []],
             scenes=[s["id"] for s in now_in], about="the whole scene" if note.get("wholeScene") else None,
@@ -303,7 +388,29 @@ def show_reviews(args):
             source=source.get("path"), sourceTime=seconds(note["time"]) if source else None,
             sourceEnd=seconds(note.get("end")), region=note.get("region"), overlay=note.get("overlay"),
             frame=f"storyboard/frames/{frame}.png" if frame else None)))
-    print(json.dumps(dict(project=board["id"], reviews=items, scenes=list(scenes.values())), indent=2, ensure_ascii=False))
+    return items, scenes
+
+
+def generation_tasks(board, shot):
+    """The reviews this scene's run answers. One sent by an older Shepherdr has none."""
+    owners = [shot["id"]] + (shot.get("ancestors") or [])
+    return [note for note in board.get("reviews", []) if note.get("generation") and stage(note) == "sent" and note.get("shotID") in owners]
+
+
+def under_way(shot):
+    run = shot.get("generation") or {}
+    return run.get("sent") is not None and run.get("done") is None and run.get("problem") is None
+
+
+def hand_back(board, note, outcome, text, path=None, sha=None):
+    reply = compact(dict(projectID=board["id"], reviewID=note["id"], message=text, path=path, sha256=sha))
+    replies = note.setdefault("replies", [])
+    if reply not in replies:
+        replies.append(reply)
+    note.setdefault("sent", now())
+    note.pop("done", None)
+    note.pop("blocked", None)
+    note[outcome] = now()
 
 
 def answer(args):
@@ -318,14 +425,13 @@ def answer(args):
             note = find_review(board, name)
             if note.get("resolved") is not None:
                 raise ValueError(f"The director already accepted {name}.")
-            reply = compact(dict(projectID=board["id"], reviewID=name, message=text, path=path, sha256=sha))
-            replies = note.setdefault("replies", [])
-            if reply not in replies:
-                replies.append(reply)
-            note.setdefault("sent", now())
-            note.pop("done", None)
-            note.pop("blocked", None)
-            note[args.action] = now()
+            if stage(note) == "pending" and not args.requested:
+                raise ValueError(f"The director hasn't sent {name} yet, so leave it. Repeat with --requested only if a batch "
+                                 "lists that ID or the director asked you for it in this conversation.")
+            running = next((s for s in board.get("scenes", []) if under_way(s) and note in generation_tasks(board, s)), None)
+            if running:
+                raise ValueError(f"{name} is an approved run. Report it with: storyboard generated {code(running)} FILE, or --failed WHY.")
+            hand_back(board, note, args.action, text, path, sha)
 
     update(edit)
     print(f"{len(args.ids)} {args.action}. The director validates the result in Shepherdr.")
@@ -388,37 +494,97 @@ def generated(args):
     if (args.path is None) == (args.failed is None):
         raise ValueError("Give the new file, or --failed with the reason.")
     path = media_path(args.path, VIDEO | STILL | AUDIO) if args.path else None
+    text = (args.message or "").strip() or f"The clip is in the cut: {path}"
+    if args.failed is not None:
+        text = args.failed.strip() or "Failed"
+    if len(text.encode("utf-8")) > 16384:
+        raise ValueError("Write a message of at most 16 KiB.")
 
     def edit(board):
         shot = find_scene(board, args.scene)
         run = shot.get("generation")
-        if not run or run.get("sent") is None or run.get("done") is not None or run.get("problem") is not None:
+        if not under_way(shot):
             raise ValueError(f"No approved run is waiting for {code(shot)}.")
         if path:
             put_take(shot, path, args.label or run.get("model") or run["provider"], 0)
             run["done"] = now()
+            made = dict(id=str(uuid.uuid4()).upper(), path=path, generation=dict(run))
+            if shot.get("lipSync") is not None:
+                made["lipSync"] = shot["lipSync"]
+            shot["generations"] = [made] + (shot.get("generations") or [])
         else:
-            run["problem"] = args.failed.strip() or "Failed"
+            run["problem"] = text
+        for task in generation_tasks(board, shot):
+            hand_back(board, task, "done" if path else "blocked", text)
         return code(shot)
 
-    print(update(edit) + (" has a new take in the cut." if path else " marked as failed. Don't retry without a new approval."))
+    print(update(edit) + (" has a new take in the cut. The director accepts or returns it in Shepherdr." if path else " marked as failed. Don't retry without a new approval."))
+
+
+def plain(value):
+    """Option values are text in the storyboard: on, off, 24, 1080p."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if not isinstance(value, (str, int, float)):
+        raise ValueError("Option values are short texts, such as 1080p.")
+    text = str(value).strip()
+    if not text or not text.isprintable() or len(text.encode("utf-8")) > 256:
+        raise ValueError("Option values are short texts, such as 1080p.")
+    return text
 
 
 def set_method(args):
+    chosen = {}
+    for item in args.option:
+        key, mark, value = item.partition("=")
+        if not mark or not key.strip():
+            raise ValueError("Write each option as --option ID=VALUE. An empty value removes it.")
+        chosen[plain(key)] = plain(value) if value.strip() else None
+
+    reason = (args.message or "").strip()
+    if bool(args.review) != bool(reason):
+        raise ValueError("Give --review and --message together: the review this run answers, and why it needs one.")
+    if len(reason.encode("utf-8")) > 16384:
+        raise ValueError("Write a message of at most 16 KiB.")
+
     def edit(board):
         shot = find_scene(board, args.scene)
         run = shot.get("generation") or {}
-        if run.get("sent") is not None and run.get("done") is None and run.get("problem") is None:
+        if under_way(shot):
             raise ValueError(f"A run for {code(shot)} is already under way.")
+        if run.get("sent") is not None:
+            # That one is over and its clip is in generations. This is another proposal.
+            run = {key: value for key, value in run.items() if key not in ("sent", "done", "problem")}
         fields = {key: getattr(args, key) for key in ("provider", "model", "prompt", "estimate") if getattr(args, key) is not None}
         if fields.get("provider") not in (None, run.get("provider")):
             run = {key: run[key] for key in ("prompt",) if key in run}
         elif fields.get("model") not in (None, run.get("model")):
             run.pop("estimate", None)
+            run.pop("options", None)
+        before = (dict(run.get("options") or {}), bool(shot.get("lipSync")))
+        options = {key: value for key, value in dict(before[0], **chosen).items() if value is not None}
+        if args.lip_sync:
+            shot["lipSync"] = args.lip_sync == "on"
+        if before != (options, bool(shot.get("lipSync"))):
+            # That price was for other choices.
+            run.pop("estimate", None)
+        run.pop("options", None)
+        if options:
+            run["options"] = options
         run.update(fields)
+        if not run and args.lip_sync:
+            return code(shot)
         if not run.get("provider"):
-            raise ValueError("Give --provider first, or --provider Blender for a local render.")
+            raise ValueError("Give --provider first, --provider Blender for a local render, or --provider Agent for an edit you make.")
         shot["generation"] = run
+        for name in args.review:
+            note = find_review(board, name)
+            if note.get("shotID") not in [shot["id"]] + (shot.get("ancestors") or []):
+                raise ValueError(f"{name} isn't about {code(shot)}.")
+            if stage(note) not in ("sent", "blocked", "done"):
+                raise ValueError(f"The director isn't waiting for an answer to {name}.")
+            note["generation"] = True
+            hand_back(board, note, "blocked", reason)
         return code(shot)
 
     print("Proposed for " + update(edit) + ". Only the director can approve the run, in Shepherdr.")
@@ -447,6 +613,42 @@ def prepared(args):
     print(update(edit) + (" is ready for the director to check and approve." if args.failed is None else " reported as not ready."))
 
 
+def clean_model(model):
+    result = compact({key: str(model[key]) for key in ("id", "name", "estimate") if model.get(key) is not None})
+    if model.get("lipSync") is not None:
+        if not isinstance(model["lipSync"], bool):
+            raise ValueError("lipSync is true or false. Leave it out if the provider doesn't say.")
+        result["lipSync"] = model["lipSync"]
+    options = []
+    for option in model.get("options") or []:
+        entry = dict(id=plain(option["id"]), values=[plain(value) for value in option["values"]])
+        if option.get("name") is not None:
+            entry["name"] = plain(option["name"])
+        if option.get("default") is not None:
+            entry["default"] = plain(option["default"])
+        if entry["id"] == "lipSync":
+            raise ValueError("Report lip sync with the model's lipSync field, not as an option.")
+        if not entry["values"] or entry.get("default", entry["values"][0]) not in entry["values"]:
+            raise ValueError(f"Option {entry['id']} needs its values, with the default among them.")
+        options.append(entry)
+    if len({option["id"] for option in options}) != len(options):
+        raise ValueError("Option IDs must be distinct in each model.")
+    allowed = {option["id"]: option["values"] for option in options}
+    allowed["lipSync"] = ["on", "off"]
+    prices = []
+    for price in model.get("prices") or []:
+        terms = {key: plain(value) for key, value in price["options"].items()}
+        for key, value in terms.items():
+            if value not in allowed.get(key, []):
+                raise ValueError(f"A price names {key} {value}, which isn't among the model's options.")
+        prices.append(dict(options=terms, estimate=plain(price["estimate"])))
+    if options:
+        result["options"] = options
+    if prices:
+        result["prices"] = prices
+    return result
+
+
 def set_providers(args):
     if sys.stdin.isatty():
         raise ValueError('Pass the list on standard input: {"providers":[{"name":"…","models":[{"id":"…","name":"…","estimate":"…"}]}]}')
@@ -456,7 +658,7 @@ def set_providers(args):
         raise ValueError('Expected {"providers":[…]}.')
     clean = []
     for item in items:
-        models = [compact({key: str(m[key]) for key in ("id", "name", "estimate") if m.get(key) is not None}) for m in item.get("models") or []]
+        models = [clean_model(m) for m in item.get("models") or []]
         if not isinstance(item.get("name"), str) or not item["name"].strip() or any("id" not in m for m in models):
             raise ValueError("Every provider needs a name and every model an id.")
         clean.append(dict(name=item["name"].strip(), models=models))
@@ -479,13 +681,16 @@ def work():
         sub.set_defaults(run=run)
         return sub
 
+    sub = action("batch", show_batch, "Print the tasks of a batch the director sent, as JSON, and which are still open.")
+    sub.add_argument("code", metavar="CODE", help="The code in the director's message")
     sub = action("reviews", show_reviews, "Print reviews and their scenes as JSON. Without IDs, those the director sent.")
     sub.add_argument("ids", nargs="*", metavar="ID")
-    sub.add_argument("--all", action="store_true", help="Every open review")
+    sub.add_argument("--all", action="store_true", help="Also those already handed back")
     for name, text in (("done", "Hand a review to the director to validate."), ("blocked", "Say why a review can't be done.")):
         sub = action(name, answer, text)
         sub.add_argument("ids", nargs="+", metavar="ID")
         sub.add_argument("--message", required=True, help="What changed, or why not. - reads standard input")
+        sub.add_argument("--requested", action="store_true", help="A batch lists it, or the director asked for it in this conversation")
         if name == "done":
             sub.add_argument("--file", help="A result to compare with the original")
     sub = action("take", add_take, "Add a take to a scene and put it in the cut. The previous one stays.")
@@ -503,11 +708,16 @@ def work():
     sub.add_argument("scene")
     sub.add_argument("path", nargs="?")
     sub.add_argument("--label")
+    sub.add_argument("--message", metavar="TEXT", help="What the director should know about the clip")
     sub.add_argument("--failed", metavar="WHY")
     sub = action("method", set_method, "Propose how to generate a scene. It never approves spending.")
     sub.add_argument("scene")
     for name in ("provider", "model", "prompt", "estimate"):
         sub.add_argument("--" + name)
+    sub.add_argument("--option", action="append", default=[], metavar="ID=VALUE", help="A choice of the model, such as resolution=1080p. Repeat it")
+    sub.add_argument("--review", action="append", default=[], metavar="ID", help="A review that needs this new run. Hands it back for approval. Repeat it")
+    sub.add_argument("--message", metavar="TEXT", help="With --review: why it needs a new run and what changes")
+    sub.add_argument("--lip-sync", choices=("on", "off"), help="Whether lips must follow a voice in this scene")
     sub = action("prepared", prepared, "Report that a scene is ready to approve. Generates nothing.")
     sub.add_argument("scene")
     sub.add_argument("--message", metavar="TEXT")
@@ -521,7 +731,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] not in ("new", "import", "-h", "--help") and not sys.argv[1].startswith("-"):
         return work()
     parser = argparse.ArgumentParser(prog="shepherdr storyboard", description=__doc__, allow_abbrev=False,
-                                     epilog="Also: reviews, done, blocked, take, asset, generated, method, prepared, providers. Each has --help.")
+                                     epilog="Also: batch, reviews, done, blocked, take, asset, generated, method, prepared, providers. Each has --help.")
     parser.add_argument("action", choices=("new", "import"))
     parser.add_argument("--title", help="Production title (defaults to the current folder's name)")
     parser.add_argument("--presentation", action="store_true", help="Wait for manual advances between scenes")

@@ -250,13 +250,13 @@ dialog img { display:block; max-width:none }
       <figcaption>All reúne las revisiones de todas las escenas. Pulsa una para ir a su momento.</figcaption>
     </figure>
     <h3 style="margin-top:22px">Un solo encargo para todo el pase</h3>
-    <p>Pulsa <samp>Send</samp> para comprobar el destinatario y la lista. Salen todas las revisiones nuevas, sin tener que seleccionarlas, y las escenas que hayas aprobado generar.</p>
+    <p>Pulsa <samp>Send</samp> para comprobar el destinatario y la lista. Salen todas las revisiones nuevas, sin tener que seleccionarlas, y las escenas que hayas aprobado generar. En la conversación del agente aparece un mensaje, <samp>New batch of tasks is ready in the storyboard</samp>, con el número de tareas. Hasta entonces, el agente tiene instrucciones de no tocar tus revisiones.</p>
     <figure class="shot" id="lote">
       <img src="assets/media-batch.png" alt="Una generación aprobada y una revisión listas para enviarse juntas al agente orbit" width="520" height="439">
       <figcaption>El agente recibe un único mensaje y lee los detalles en el proyecto. Puede trabajar mientras tú sigues revisando.</figcaption>
     </figure>
     <h3 style="margin-top:22px">Valida cada resultado</h3>
-    <p>El agente edita el storyboard y verás los cambios según llegan. Cuando termina una revisión, pasa a <samp>To validate</samp>. <samp>Accept</samp> la cierra. <samp>Reject…</samp> te pregunta qué falta y la incluye en el siguiente envío con tu comentario. Después se abre la siguiente por validar. <samp>Queue</samp> reúne todo lo pendiente.</p>
+    <p>El agente edita el storyboard y verás los cambios según llegan. Cuando termina una revisión o un clip generado, pasa a <samp>To validate</samp>. <samp>Accept</samp> la cierra. <samp>Reject…</samp> te pregunta qué falta y la incluye en el siguiente envío con tu comentario. Después se abre la siguiente por validar. <samp>Queue</samp> reúne todo lo pendiente.</p>
     <figure class="shot">
       <img src="assets/media-review.png" alt="Revisión de Orbit por validar, con la respuesta del agente" width="1180" height="800">
       <figcaption>Show Original recupera la imagen que comentaste para comparar.</figcaption>
@@ -273,7 +273,7 @@ dialog img { display:block; max-width:none }
     </details>
     <details>
       <summary>Cómo generar una escena</summary>
-      <p>En <samp>Generate</samp>, la flecha pide al agente los proveedores conectados, sus modelos y sus precios, sin gastar nada. Elige uno, o Blender, y escribe el prompt. O pulsa <samp>Ask Agent to Prepare</samp> para que el agente lo escriba, reúna las imágenes de referencia y proponga modelo y precio, sin gastar. <samp>Approve One Run…</samp> autoriza un solo intento de esa escena, que saldrá con el siguiente envío. Si cambian el modelo, el prompt, el precio, la duración o los archivos, te lo vuelve a pedir.</p>
+      <p>En <samp>Generate</samp>, la flecha pide al agente los proveedores conectados, sus modelos y sus precios, sin gastar nada. Elige uno, o Blender, y escribe el prompt. Para un montaje, como unir dos clips con un chroma, elige <samp>Agent</samp> y descríbelo. Activa <samp>Lip sync</samp> si alguien habla a cámara y ajusta la resolución y las demás opciones: el precio cambia con ellas. O pulsa <samp>Ask Agent to Prepare</samp> para que el agente lo escriba, reúna las imágenes de referencia y proponga modelo, opciones y precio, sin gastar. <samp>Approve One Run…</samp> autoriza un solo intento de esa escena, que saldrá con el siguiente envío. Si cambian el modelo, sus opciones, el lip sync, el prompt, el precio, la duración o los archivos, te lo vuelve a pedir. Cuando la escena ya tiene clip, pide los cambios con una revisión: el agente lo corrige o te propone otra generación.</p>
     </details>
     <details>
       <summary>Cómo pedir una propuesta de audio o vídeo</summary>
