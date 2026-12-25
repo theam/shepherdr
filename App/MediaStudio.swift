@@ -47,6 +47,7 @@ final class MediaStudio {
     var storyboardBrief = ""
     var creationMode: MediaSettings.Playback = .video
     var showsConfiguration = false
+    var showsGraphics = false
     private(set) var storyboardAuthor: String?
     var requestedStoryboard: Bool { storyboardAuthor != nil }
 
@@ -210,7 +211,10 @@ final class MediaStudio {
 
     func chooseModel(_ provider: String, model: MediaProviders.Model?, prompt: String?, for id: String) {
         reprice(id) { shot in
-            shot.generation = MediaGeneration(provider: provider, model: model?.id, prompt: prompt, options: model?.keeping(shot.generation?.options))
+            let before = shot.generation
+            shot.generation = MediaGeneration(provider: provider, model: model?.id, prompt: prompt, options: model?.keeping(before?.options))
+            shot.generation?.base = before?.base
+            shot.generation?.voice = before?.voice
         }
     }
 
@@ -281,8 +285,11 @@ final class MediaStudio {
     func stopRun(of id: String) {
         guard busy == nil, let index = project.shots.firstIndex(where: { $0.id == id }), project.shots[index].generation?.isRunning == true else { return }
         var next = project
-        next.shots[index].generation?.problem = "Stopped waiting"
-        let tasks = Set(generationTasks(of: project.shots[index]).filter { $0.stage == .sent }.map(\.id))
+        // The parts of a divided scene wait for the same run.
+        let process = project.shots[index].generation?.process
+        let sharing = next.shots.indices.filter { $0 == index || process != nil && next.shots[$0].generation?.isRunning == true && next.shots[$0].generation?.process == process }
+        for i in sharing { next.shots[i].generation?.problem = "Stopped waiting" }
+        let tasks = Set(sharing.flatMap { generationTasks(of: project.shots[$0]) }.filter { $0.stage == .sent }.map(\.id))
         for i in next.reviews.indices where tasks.contains(next.reviews[i].id) { next.reviews[i].blocked = Date().ISO8601Format() }
         apply(next, selecting: shotID)
     }
@@ -427,6 +434,19 @@ final class MediaStudio {
     var canRedo: Bool { busy == nil && !redoStack.isEmpty }
     var warnings: [String] {
         (catalog?.warnings ?? []) + (inbox?.problems ?? []) + (playback.isCut ? playback.preview?.warnings ?? [] : [])
+            + project.lostAnchors.map(lostAnchorWarning)
+    }
+
+    func lostAnchorWarning(_ item: MediaGraphic) -> String {
+        "Graphic \(item.name) lost the \(item.anchor?.kind == .scene ? "scene" : "line") it followed. It stays at \(item.start.clock)."
+    }
+
+    func show(graphics: Bool? = nil, lyrics: Bool? = nil) {
+        guard busy == nil else { return }
+        var next = project
+        if let graphics { next.settings.showsGraphics = graphics ? nil : false }
+        if let lyrics { next.settings.showsLyrics = lyrics ? nil : false }
+        apply(next, selecting: shotID)
     }
 
     private func run(_ title: String, operation: @escaping @MainActor () async throws -> Void) {
@@ -542,7 +562,7 @@ final class MediaStudio {
         return true
     }
 
-    private func relativePath(of url: URL, in root: URL) -> String? {
+    func relativePath(of url: URL, in root: URL) -> String? {
         let path = MediaFiles.canonicalRoot(url.deletingLastPathComponent()).appendingPathComponent(url.lastPathComponent).path
         guard path.hasPrefix(root.path + "/") else { return nil }
         let relative = String(path.dropFirst(root.path.count + 1))
@@ -663,6 +683,7 @@ final class MediaStudio {
             next.shots = old.shots
             next.soundtrack = old.soundtrack
             next.lyrics = old.lyrics
+            next.graphics = old.graphics
             next.settings = old.settings
             apply(next, selecting: old.shots.contains { $0.id == shotID } ? shotID : old.shots.first?.id)
             message = "Restored the version from \(entry.date.formatted(date: .abbreviated, time: .shortened))"
@@ -867,6 +888,9 @@ final class MediaStudio {
             diskChanged = false
             adopt(next, outside: result.outside != nil)
             if writing { isDirty = !untouched }
+            var kept = project
+            kept.keepLostPlaces(from: original)
+            if kept != project { apply(kept, selecting: shotID, record: false) }
             if let mine = result.setAside {
                 await remember(mine, by: .director)
                 problem = "Your last edit didn’t fit the storyboard on disk. It’s in Versions."
@@ -917,7 +941,7 @@ final class MediaStudio {
         } else {
             panel.allowedContentTypes = [.mpeg4Movie]
             panel.nameFieldStringValue = "\(root.lastPathComponent)-draft.mp4"
-            panel.message = "Continuous 720p / 30 fps movie. Missing media becomes a slate."
+            panel.message = "Continuous 720p / \(MediaClock.name(of: project.settings.frame)) fps movie. Missing media becomes a slate."
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         playback.pause()
@@ -961,7 +985,7 @@ final class MediaStudio {
 
     /// Start from the whole cut. Scope narrows it to one scene.
     func showCurrent() {
-        if hasCut { showCut(at: selectedSpan.flatMap { MediaPreview.position(in: $0) } ?? .zero) }
+        if hasCut { showCut(at: selectedSpan.flatMap { MediaPreview.position(in: $0, frame: project.settings.frame) } ?? .zero) }
     }
 
     var isolatesScene: Bool { surface == .scene }
@@ -1003,7 +1027,7 @@ final class MediaStudio {
         else {
             // The player rounds down to a preview frame. At the start of a scene that frame can
             // belong to the previous one.
-            showCut(at: place.span.flatMap { MediaPreview.position(in: $0, near: place.position) } ?? place.position)
+            showCut(at: place.span.flatMap { MediaPreview.position(in: $0, near: place.position, frame: project.settings.frame) } ?? place.position)
             if let span = place.span { shotID = span.id }
         }
         inspector = tab
@@ -1112,7 +1136,7 @@ final class MediaStudio {
         }
         if time == nil { time = cutPosition }
         if time == nil, let selectedSpan {
-            guard let first = MediaPreview.position(in: selectedSpan) else {
+            guard let first = MediaPreview.position(in: selectedSpan, frame: project.settings.frame) else {
                 problem = "This scene is shorter than a preview frame. Open its source from the storyboard."
                 return
             }
@@ -1125,7 +1149,7 @@ final class MediaStudio {
     }
 
     func goTo(_ span: MediaTimeline.Span, near point: MediaTime? = nil, rebuild: Bool = false) {
-        guard let time = MediaPreview.position(in: span, near: point) else {
+        guard let time = MediaPreview.position(in: span, near: point, frame: project.settings.frame) else {
             problem = "This scene falls between preview frames. Open it from the storyboard."
             return
         }
@@ -1193,12 +1217,15 @@ final class MediaStudio {
                                    sceneNumber: previous?.number ?? scene?.code, sceneTime: local,
                                    versionID: previous?.id, view: surface == .scene ? .scene : .finalCut)
         let frameTime = playback.current
-        let line = time.flatMap { at in project.lyrics.first { $0.start.cmTime <= at.cmTime && at.cmTime < $0.end } }
+        // A review is about the complete cut, never about the view without its graphics.
+        playback.showsClean = false
+        let graphics = previous == nil ? time.map { at in project.graphics(at: at).map(\.id) } ?? [] : []
+        let line = project.settings.showsLyrics == false ? nil : time.flatMap { at in project.lyrics.first { $0.start.cmTime <= at.cmTime && at.cmTime < $0.end } }
         let card: String?
         if let previous { card = previous.take == nil || previous.take.map({ MediaKind.detect($0.path) }) == .audio ? previous.card : nil }
         else { card = scene?.visibleCard }
         let effects = previous.map { $0.effects ?? [] } ?? scene?.effects ?? []
-        draft.overlay = MediaOverlay(lyric: line, position: project.settings.lyricPosition, effects: effects, card: card)
+        draft.overlay = MediaOverlay(lyric: line, position: line?.position ?? project.settings.lyricPosition, effects: effects, card: card, graphics: graphics)
         if point == nil {
             guard !audio, local != nil, preview.showsSlate(at: frameTime), scene != nil else { return }
             if draft.overlay == nil, let local {
@@ -1447,20 +1474,24 @@ final class MediaStudio {
         let soundtrack: MediaTake?
         let settings: MediaSettings
         let lyrics: [MediaLyric]
+        let graphics: [MediaGraphic]
         let selection: String?
     }
 
     private var edit: Edit {
         Edit(shots: project.shots, soundtrack: project.soundtrack, settings: project.settings,
-             lyrics: project.lyrics, selection: shotID)
+             lyrics: project.lyrics, graphics: project.graphics, selection: shotID)
     }
 
-    func configure(_ settings: MediaSettings, lyrics: [MediaLyric]) throws {
+    func configure(_ settings: MediaSettings, lyrics: [MediaLyric], graphics: [MediaGraphic]? = nil) throws {
         guard busy == nil else { throw MediaProblem("Wait for the current task to finish.") }
-        guard settings != project.settings || lyrics != project.lyrics else { return }
+        let graphics = graphics ?? project.graphics
+        guard settings != project.settings || lyrics != project.lyrics || graphics != project.graphics else { return }
         var next = project
         next.settings = settings
         next.lyrics = lyrics
+        next.graphics = graphics
+        next.keepLostPlaces(from: project)
         try next.validate()
         apply(next, selecting: shotID)
     }
@@ -1478,6 +1509,16 @@ final class MediaStudio {
     private func apply(_ change: MediaProject, selecting id: String?, record: Bool = true, outside: Bool? = nil) {
         var updated = change
         updated.assignSceneNumbers()
+        for old in project.shots where old.generation?.done != nil {
+            guard let i = updated.shots.firstIndex(where: { $0.id == old.id }), updated.shots[i].generation?.sent != old.generation?.sent else { continue }
+            var kept = old
+            kept.keepFinishedRun()
+            if kept.generations != old.generations, updated.shots[i].generations == old.generations { updated.shots[i].generations = kept.generations }
+        }
+        if outside == nil {
+            updated.keepLostPlaces(from: project)
+            updated.settleGraphics()
+        }
         if record {
             let originals = Dictionary(uniqueKeysWithValues: project.shots.map { ($0.id, $0) })
             for i in updated.shots.indices {
@@ -1494,7 +1535,7 @@ final class MediaStudio {
             (updated.settings.playback != project.settings.playback || updated.shots.map(\.advance) != project.shots.map(\.advance))
         let needsPreview = playback.isCut && (updated.cut != project.cut || needsTransport)
         let edited = updated.shots != project.shots || updated.soundtrack != project.soundtrack ||
-            updated.settings != project.settings || updated.lyrics != project.lyrics
+            updated.settings != project.settings || updated.lyrics != project.lyrics || updated.graphics != project.graphics
         if record && edited {
             undoStack.append(edit)
             if undoStack.count > 40 { undoStack.removeFirst() }
@@ -1525,6 +1566,7 @@ final class MediaStudio {
         next.shots = previous.shots
         next.soundtrack = previous.soundtrack
         next.lyrics = previous.lyrics
+        next.graphics = previous.graphics
         next.settings = previous.settings
         apply(next, selecting: previous.selection, record: false)
         if surface == .source {
@@ -1775,7 +1817,7 @@ final class MediaStudio {
 
     func place(of note: MediaReview) -> Place? {
         func place(_ span: MediaTimeline.Span, _ local: CMTime, exact: Bool) -> Place {
-            let last = max(.zero, span.shot.duration.cmTime - MediaPreview.frameDuration)
+            let last = max(.zero, span.shot.duration.cmTime - project.settings.frame)
             let local = min(max(.zero, local), last)
             return Place(span: span, local: MediaTime(local), position: MediaTime(span.start.cmTime + local), exact: exact)
         }
@@ -2087,9 +2129,8 @@ final class MediaStudio {
                 next.reviews[i].markSent()
             }
             for i in next.shots.indices where scenes.contains(next.shots[i].id) {
-                next.shots[i].generation?.sent = Date().ISO8601Format()
-                next.shots[i].generation?.done = nil
-                next.shots[i].generation?.problem = nil
+                next.shots[i].keepFinishedRun()
+                next.shots[i].generation?.markSent()
                 next.shots[i].preparation = nil
             }
             for i in next.shots.indices where asked.contains(next.shots[i].id) {

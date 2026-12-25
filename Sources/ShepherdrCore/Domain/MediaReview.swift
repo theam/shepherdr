@@ -43,22 +43,26 @@ public struct MediaOverlay: Codable, Hashable, Sendable {
     public let position: MediaSettings.LyricPosition?
     public let effects: [MediaEffect]
     public let card: String?
+    /// IDs of the graphics on the frame, from the bottom to the top.
+    public let graphics: [String]?
 
-    public init?(lyric: MediaLyric?, position: MediaSettings.LyricPosition, effects: [MediaEffect], card: String?) {
-        guard lyric != nil || !effects.isEmpty || card != nil else { return nil }
+    public init?(lyric: MediaLyric?, position: MediaSettings.LyricPosition, effects: [MediaEffect], card: String?, graphics: [String] = []) {
+        guard lyric != nil || !effects.isEmpty || card != nil || !graphics.isEmpty else { return nil }
         self.lyric = lyric
         self.position = lyric == nil ? nil : position
         self.effects = effects
         self.card = card
+        self.graphics = graphics.isEmpty ? nil : graphics
     }
 
     var isValid: Bool {
+        guard graphics?.allSatisfy(\.isMediaID) != false else { return false }
         guard (card?.utf8.count ?? 0) <= 2_048, Set(effects).count == effects.count else { return false }
         if let lyric {
             return lyric.id.isMediaID && lyric.start.isValid && lyric.duration.isValid && lyric.duration.value > 0
                 && lyric.text.utf8.count <= 2_048 && position != nil
         }
-        return !effects.isEmpty || card != nil
+        return !effects.isEmpty || card != nil || graphics?.isEmpty == false
     }
 }
 

@@ -4,9 +4,27 @@ import ShepherdrCore
 extension MediaGenerated {
     var terms: String {
         let options = (generation.options ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
-        return ([generation.provider, generation.model, lipSync == true ? "lip sync" : nil].compactMap { $0 } + options
+        return ([generation.provider, generation.model].compactMap { $0 } + options
             + [generation.estimate].compactMap { $0 }).joined(separator: " · ")
     }
+
+    /// Asking a run for lip sync doesn't mean that this clip has it.
+    var lips: (text: String, applied: Bool)? {
+        switch lipSyncApplied {
+        case true?: ("Lip sync applied to this clip", true)
+        case false?: ("Lip sync not applied to this clip", false)
+        case nil: lipSync == true ? ("Lip sync requested, not confirmed in this clip", false) : nil
+        }
+    }
+
+    var inputs: String? {
+        let list = [generation.base.map { "from \($0.name)\($0.at)" }, generation.voice.map { "voice \($0.name)\($0.at)" }].compactMap { $0 }
+        return list.isEmpty ? nil : list.joined(separator: " · ")
+    }
+}
+
+extension MediaInput {
+    var at: String { inPoint.map { $0.value > 0 ? " at \($0.clock)" : "" } ?? "" }
 }
 
 extension MediaReview.Stage {
@@ -391,6 +409,12 @@ struct MediaInspector: View {
                         }
                     }
                     detail(clip.terms + day(clip.generation.done ?? clip.generation.sent))
+                    if let lips = clip.lips {
+                        Label(lips.text, systemImage: "mouth").font(Theme.mono(10)).foregroundStyle(lips.applied ? Theme.phosphor : Theme.amber)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let inputs = clip.inputs { detail(inputs) }
+                    if let process = clip.generation.process { detail("Process \(process.prefix(8))").help("One run and one charge · \(process)") }
                     if let prompt = clip.generation.prompt { Text(prompt).lineLimit(3).textSelection(.enabled).help(prompt) }
                 }
                 .contextMenu {

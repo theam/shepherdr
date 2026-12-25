@@ -16,13 +16,23 @@ final class MediaInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     let scene: CMTimeRange
     let lyrics: [MediaLyric]
     let position: MediaSettings.LyricPosition
+    let layers: [Layer]
+
+    /// A graphic of this stretch, from the bottom to the top.
+    struct Layer: Sendable {
+        let graphic: MediaGraphic
+        let track: CMPersistentTrackID
+        let fit: CGAffineTransform
+        let straight: Bool
+    }
 
     init(range: CMTimeRange, track: CMPersistentTrackID, fit: CGAffineTransform, span: MediaTimeline.Span?,
-         lyrics: [MediaLyric], position: MediaSettings.LyricPosition) {
+         lyrics: [MediaLyric], position: MediaSettings.LyricPosition, layers: [Layer] = []) {
         timeRange = range
         self.track = track
         self.fit = fit
-        requiredSourceTrackIDs = [NSNumber(value: track)]
+        self.layers = layers
+        requiredSourceTrackIDs = ([track] + layers.map(\.track)).map { NSNumber(value: $0) }
         effects = span?.shot.effects ?? []
         scene = span.map { CMTimeRange(start: $0.start.cmTime, end: $0.end.cmTime) } ?? range
         self.lyrics = lyrics
@@ -58,7 +68,13 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         cache.countLimit = 32
         return cache
     }()
-    private let space = CGColorSpace(name: CGColorSpace.itur_709)
+    /// The space Core Video gives Rec. 709 movies. The one CoreGraphics calls ITU-R 709 has another
+    /// curve and would brighten every midtone.
+    private let space = CVImageBufferCreateColorSpaceFromAttachments([
+        kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
+        kCVImageBufferTransferFunctionKey: kCVImageBufferTransferFunction_ITU_R_709_2,
+        kCVImageBufferYCbCrMatrixKey: kCVImageBufferYCbCrMatrix_ITU_R_709_2
+    ] as CFDictionary)?.takeRetainedValue()
     var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
     }
@@ -79,10 +95,11 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let canvas = CGRect(origin: .zero, size: PreviewStill.size)
             let time = request.compositionTime
             // Source transform and fit are in top-left coordinates. Core Image uses bottom-left.
-            let source = CIImage(cvPixelBuffer: input)
             func flip(_ h: CGFloat) -> CGAffineTransform { CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: h) }
-            let matrix = flip(source.extent.height).concatenating(edit.fit).concatenating(flip(canvas.height))
-            var frame = source.transformed(by: matrix)
+            func placed(_ image: CIImage, _ fit: CGAffineTransform) -> CIImage {
+                image.transformed(by: flip(image.extent.height).concatenating(fit).concatenating(flip(canvas.height)))
+            }
+            var frame = placed(CIImage(cvPixelBuffer: input), edit.fit)
             if edit.effects.contains(.monochrome) {
                 frame = frame.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0])
             }
@@ -95,12 +112,42 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 ])
             }
             frame = frame.composited(over: CIImage(color: .black)).cropped(to: canvas)
+            for layer in edit.layers {
+                // The decoder can run out a frame before the container says. Leave the picture clean.
+                guard let buffer = request.sourceFrame(byTrackID: layer.track) else { continue }
+                let look = layer.graphic.look(at: time)
+                guard look.opacity > 0, look.scale > 0 else { continue }
+                var image = CIImage(cvPixelBuffer: buffer)
+                // Core Image multiplies the pixels of a buffer marked as straight by itself.
+                let mode = CVBufferCopyAttachment(buffer, kCVImageBufferAlphaChannelModeKey, nil)
+                let marked = mode.map { CFEqual($0, kCVImageBufferAlphaChannelMode_StraightAlpha) } ?? false
+                if layer.straight, !marked { image = image.premultiplyingAlpha() }
+                image = placed(image, layer.fit)
+                if look.scale != 1 || look.x != 0 || look.y != 0 {
+                    image = image.transformed(by: CGAffineTransform(translationX: -canvas.midX, y: -canvas.midY)
+                        .concatenating(CGAffineTransform(scaleX: look.scale, y: look.scale))
+                        .concatenating(CGAffineTransform(translationX: canvas.midX + look.x * canvas.width, y: canvas.midY - look.y * canvas.height)))
+                }
+                if look.opacity < 1 {
+                    // Premultiplied pixels fade in every channel.
+                    let fade = CGFloat(look.opacity)
+                    image = image.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: fade)])
+                }
+                // Editors and renderers mix video as it is encoded. In Core Image's linear light
+                // half opacity would come out much brighter than the graphic was designed.
+                guard let above = image.matchedFromWorkingSpace(to: space), let below = frame.matchedFromWorkingSpace(to: space),
+                      let mixed = above.composited(over: below).matchedToWorkingSpace(from: space) else {
+                    request.finish(with: MediaProblem("Cannot mix graphic \(layer.graphic.name)."))
+                    return
+                }
+                frame = mixed.cropped(to: canvas)
+            }
             if let line = edit.line(at: time) {
-                guard let image = caption(line.text) else {
+                guard let image = caption(line.text, lit: line.litToken(at: time)) else {
                     request.finish(with: MediaProblem("Cannot draw lyric \(line.id)."))
                     return
                 }
-                let y: CGFloat = switch edit.position {
+                let y: CGFloat = switch line.position ?? edit.position {
                 case .bottom: 54
                 case .center: canvas.midY - image.extent.height / 2
                 case .top: canvas.height - image.extent.height - 54
@@ -115,13 +162,21 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         }
     }
 
-    private func caption(_ text: String) -> CIImage? {
-        if let result = captions.object(forKey: text as NSString) { return result }
+    /// The layout never depends on the lit word: only its color changes.
+    private func caption(_ text: String, lit: Int?) -> CIImage? {
+        let key = "\(lit ?? -1) \(text)" as NSString
+        if let result = captions.object(forKey: key) { return result }
         let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 42, nil)
-        let string = NSAttributedString(string: text.split(whereSeparator: \.isWhitespace).joined(separator: " "), attributes: [
+        let words = MediaLyric.tokens(text)
+        let string = NSMutableAttributedString(string: words.joined(separator: " "), attributes: [
             .init(kCTFontAttributeName as String): font,
             .init(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1)
         ])
+        if let lit, words.indices.contains(lit) {
+            let start = words[..<lit].reduce(0) { $0 + $1.utf16.count + 1 }
+            string.addAttribute(.init(kCTForegroundColorAttributeName as String), value: CGColor(red: 1, green: 0.84, blue: 0.2, alpha: 1),
+                                range: NSRange(location: start, length: words[lit].utf16.count))
+        }
         let line = CTLineCreateWithAttributedString(string)
         let width = CTLineGetTypographicBounds(line, nil, nil, nil)
         let scale = min(1, 1080 / max(1, width))
@@ -136,7 +191,7 @@ final class MediaCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         CTLineDraw(line, ctx)
         guard let cg = ctx.makeImage() else { return nil }
         let image = CIImage(cgImage: cg)
-        captions.setObject(image, forKey: text as NSString)
+        captions.setObject(image, forKey: key)
         return image
     }
 }

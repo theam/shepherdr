@@ -209,9 +209,11 @@ public struct MediaProject: Codable, Equatable, Sendable {
 
     public var settings: MediaSettings
     public var lyrics: [MediaLyric]
+    /// Movies with transparency over the cut.
+    public var graphics: [MediaGraphic] = []
 
     enum CodingKeys: String, CodingKey {
-        case schema, id, settings, shots = "scenes", soundtrack, lyrics, reviews
+        case schema, id, settings, shots = "scenes", soundtrack, lyrics, graphics, reviews
     }
 
     public init(from decoder: Decoder) throws {
@@ -222,7 +224,21 @@ public struct MediaProject: Codable, Equatable, Sendable {
         shots = try c.decode([MediaShot].self, forKey: .shots)
         soundtrack = try c.decodeIfPresent(MediaTake.self, forKey: .soundtrack)
         lyrics = try c.decodeIfPresent([MediaLyric].self, forKey: .lyrics) ?? []
+        graphics = try c.decodeIfPresent([MediaGraphic].self, forKey: .graphics) ?? []
         reviews = try c.decodeIfPresent([MediaReview].self, forKey: .reviews) ?? []
+    }
+
+    /// A film without graphics keeps the document it had.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schema, forKey: .schema)
+        try c.encode(id, forKey: .id)
+        try c.encode(settings, forKey: .settings)
+        try c.encode(shots, forKey: .shots)
+        try c.encodeIfPresent(soundtrack, forKey: .soundtrack)
+        try c.encode(lyrics, forKey: .lyrics)
+        if !graphics.isEmpty { try c.encode(graphics, forKey: .graphics) }
+        try c.encode(reviews, forKey: .reviews)
     }
 
     public init(shots: [MediaShot] = [], soundtrack: MediaTake? = nil, reviews: [MediaReview] = [],
@@ -239,11 +255,14 @@ public struct MediaProject: Codable, Equatable, Sendable {
     /// The inputs consumed by the draft player. Editing a note or adding an alternative does
     /// not invalidate playback. Unpinned paths can also change on disk, checked independently.
     public var cut: Cut {
-        Cut(shots: shots.map {
+        let lyrics = visibleLyrics, graphics = visibleGraphics
+        return Cut(shots: shots.map {
             Cut.Item(id: $0.id, number: $0.code == $0.id ? nil : $0.code, duration: $0.duration,
                      take: $0.picture, card: $0.card, effects: $0.effects ?? [], audio: $0.clipAudio ?? .auto)
         }, soundtrack: soundtrack, durationPolicy: settings.durationPolicy, lyrics: lyrics,
-            lyricPosition: lyrics.isEmpty ? .bottom : settings.lyricPosition)
+            lyricPosition: lyrics.isEmpty ? .bottom : settings.lyricPosition,
+            graphics: graphics.isEmpty ? nil : graphics,
+            frame: settings.frame == MediaClock.default.cmTime ? nil : settings.frameDuration)
     }
 
     public var unpinnedCount: Int {
@@ -295,6 +314,9 @@ public struct MediaProject: Codable, Equatable, Sendable {
         public let durationPolicy: MediaSettings.DurationPolicy
         public let lyrics: [MediaLyric]
         public let lyricPosition: MediaSettings.LyricPosition
+        /// Absent unless used, so the identity of any other cut stays the same.
+        public let graphics: [MediaGraphic]?
+        public let frame: MediaTime?
 
         public var id: String {
             let encoder = JSONEncoder()
@@ -309,6 +331,7 @@ public struct MediaProject: Codable, Equatable, Sendable {
                 && take.inPoint.isValid && take.sha256?.isDigest != false
         }
         try validateSettings()
+        try validateGraphics()
         guard schema == "shepherdr.storyboard/1", id.isMediaID,
               Set(shots.map(\.id)).count == shots.count, Set(reviews.map(\.id)).count == reviews.count,
               shots.reduce(0.0, { $0 + $1.duration.seconds }) <= 86_400 else {
@@ -339,6 +362,11 @@ public struct MediaProject: Codable, Equatable, Sendable {
             let clips = shot.generations ?? []
             guard Set(clips.map(\.id)).count == clips.count, clips.allSatisfy({ $0.id.isMediaID && MediaFiles.isRelative($0.path) && MediaKind.detect($0.path) != nil }) else {
                 throw MediaProblem("Invalid or duplicate generated clip in \(shot.code).")
+            }
+            guard ([shot.generation] + clips.map(\.generation)).allSatisfy({
+                $0?.base?.isValid != false && $0?.voice?.isValid != false && $0?.process?.isMediaID != false && $0?.offset?.isValid != false
+            }) else {
+                throw MediaProblem("Invalid base clip, voice or process in the generation of \(shot.code).")
             }
             let options = shot.generation?.options ?? [:]
             guard options.count <= 32, options.allSatisfy({ $0.key.isMediaID && $0.value.isMediaID }) else {

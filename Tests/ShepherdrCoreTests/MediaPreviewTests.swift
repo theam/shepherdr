@@ -52,7 +52,7 @@ struct MediaPreviewTests {
         let file = root.appendingPathComponent("hold.mov")
         let range = CMTimeRange(start: .zero, duration: CMTime(value: 15, timescale: 30))
         let hold = PreviewStill(range: range, label: "Red", image: image, card: nil)
-        _ = try await PreviewStill.write([hold], until: range.end, to: file)
+        _ = try await PreviewStill.write([hold], until: range.end, frame: MediaClock.default.cmTime, to: file)
         // The exporter can inherit the source track's tags independently of the
         // composition. Check the actual writer output, before any playback.
         let asset = MediaFiles.avAsset(file)

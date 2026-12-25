@@ -59,6 +59,7 @@ struct MediaWorkArea: View {
             MediaToolsSheet(model: model, studio: studio, target: target)
         }
         .sheet(isPresented: $studio.showsConfiguration) { MediaConfiguration(studio: studio) }
+        .sheet(isPresented: $studio.showsGraphics) { MediaGraphicsSheet(studio: studio) }
         .sheet(item: $studio.editingShot) { shot in
             MediaShotEditor(studio: studio, original: shot)
         }
@@ -134,6 +135,7 @@ struct MediaWorkArea: View {
             }
             Menu {
                 Button("Storyboard Settings…") { studio.showsConfiguration = true }
+                Button("Graphics…") { studio.showsGraphics = true }
                 Button("Generation Tools…") { tools() }.disabled(model.mediaRecipient(for: studio) == nil)
                 Button("Versions…") { studio.showsHistory = true }.disabled(studio.history == nil)
                 Button("Add Scene…") { studio.addPlaceholder() }
@@ -390,7 +392,7 @@ private struct MediaFilmstrip: View {
         .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(onTail ? Theme.phosphor : Theme.line))
         .contentShape(Rectangle())
         .onTapGesture { location in
-            let first = studio.timeline.duration.cmTime.convertScale(MediaPreview.frameDuration.timescale, method: .roundTowardPositiveInfinity)
+            let first = MediaClock.snap(studio.timeline.duration.cmTime, to: studio.project.settings.frame, up: true)
             let point = MediaTime(seconds: start + tail * location.x / width)
             studio.showCut(at: MediaTime(max(first, point.cmTime)))
         }
@@ -402,6 +404,7 @@ private struct MediaFilmstrip: View {
         let width = min(1400, max(52, shot.duration.seconds * scale))
         let take = shot.picture
         let beside = studio.comparison?.b.sceneID == shot.id
+        let graphics = studio.project.placedGraphics, showsGraphics = studio.project.settings.showsGraphics != false
         let progress = active && studio.cutPosition != nil ? (studio.scenePosition?.seconds ?? 0) / shot.duration.seconds : -1
         return VStack(spacing: 3) {
             ZStack(alignment: .bottomLeading) {
@@ -436,6 +439,12 @@ private struct MediaFilmstrip: View {
                         .frame(width: max(1, width * line.duration.seconds / shot.duration.seconds), height: 3)
                         .offset(x: width * line.start.seconds / shot.duration.seconds, y: 3)
                         .help(line.text)
+                }
+                ForEach(graphics.compactMap { $0.within(span) }) { item in
+                    Capsule().fill(Theme.amber.opacity(item.hidden == true || !showsGraphics ? 0.35 : 1))
+                        .frame(width: max(1, width * item.duration.seconds / shot.duration.seconds), height: 3)
+                        .offset(x: width * item.start.seconds / shot.duration.seconds, y: 8)
+                        .help("Graphic · \(item.name)")
                 }
             }
             .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(active ? Theme.phosphor : beside ? Theme.cyan : Theme.line, lineWidth: active || beside ? 2 : 1))

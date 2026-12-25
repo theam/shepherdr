@@ -11,6 +11,11 @@ public struct MediaSettings: Codable, Equatable, Sendable {
     public var durationPolicy: DurationPolicy
     public var lyricPosition: LyricPosition
     public var playback: Playback
+    /// How long a frame of the film lasts. Absent, the draft plays at 30 frames per second.
+    public var frameDuration: MediaTime?
+    /// Absent means on. The plain captions and the graphics have separate switches.
+    public var showsLyrics: Bool?
+    public var showsGraphics: Bool?
 
     public init(title: String = "Untitled", durationPolicy: DurationPolicy = .longest,
                 lyricPosition: LyricPosition = .bottom, playback: Playback = .video) {
@@ -26,6 +31,9 @@ public struct MediaSettings: Codable, Equatable, Sendable {
                       durationPolicy: c.decodeIfPresent(DurationPolicy.self, forKey: .durationPolicy) ?? .longest,
                       lyricPosition: c.decodeIfPresent(LyricPosition.self, forKey: .lyricPosition) ?? .bottom,
                       playback: c.decodeIfPresent(Playback.self, forKey: .playback) ?? .video)
+        frameDuration = try c.decodeIfPresent(MediaTime.self, forKey: .frameDuration)
+        showsLyrics = try c.decodeIfPresent(Bool.self, forKey: .showsLyrics)
+        showsGraphics = try c.decodeIfPresent(Bool.self, forKey: .showsGraphics)
     }
 }
 
@@ -39,9 +47,16 @@ public struct MediaLyric: Codable, Hashable, Identifiable, Sendable {
     public var start: MediaTime
     public var duration: MediaTime
     public var text: String
+    /// Words that light up at their moment. The line never moves.
+    public var words: [MediaWord]?
+    /// Where this line goes, when it isn't the place of the others.
+    public var position: MediaSettings.LyricPosition?
     public var end: CMTime { start.cmTime + duration.cmTime }
 
-    public init(id: String = UUID().uuidString, start: MediaTime, duration: MediaTime, text: String) {
+    public init(id: String = UUID().uuidString, start: MediaTime, duration: MediaTime, text: String,
+                words: [MediaWord]? = nil, position: MediaSettings.LyricPosition? = nil) {
+        self.words = words
+        self.position = position
         self.id = id
         self.start = start
         self.duration = duration
@@ -55,7 +70,10 @@ public struct MediaLyric: Codable, Hashable, Identifiable, Sendable {
     func within(start lower: MediaTime, end upper: MediaTime) -> Self? {
         let a = max(lower.cmTime, start.cmTime), b = min(upper.cmTime, end)
         guard b > a else { return nil }
-        return Self(id: id, start: MediaTime(a - lower.cmTime), duration: MediaTime(b - a), text: text)
+        let cut = a - start.cmTime
+        return Self(id: id, start: MediaTime(a - lower.cmTime), duration: MediaTime(b - a), text: text, words: words?.map {
+            MediaWord(text: $0.text, start: MediaTime($0.start.cmTime - cut), duration: $0.duration)
+        }, position: position)
     }
 }
 
@@ -63,6 +81,11 @@ extension MediaProject {
     func validateSettings() throws {
         guard !settings.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               settings.title.utf8.count <= 512 else { throw MediaProblem("Enter a title of 1–512 UTF-8 bytes.") }
+        if let frame = settings.frameDuration {
+            guard MediaClock.rates.contains(where: { $0.frame.cmTime == frame.cmTime }) else {
+                throw MediaProblem("Choose \(MediaClock.rates.map(\.name).joined(separator: ", ")) frames per second.")
+            }
+        }
         var seen = Set<String>(), end = CMTime.zero
         for line in lyrics {
             guard line.id.isMediaID, seen.insert(line.id).inserted, line.start.isValid, line.duration.isValid,
@@ -82,6 +105,7 @@ extension MediaProject {
         section.settings.durationPolicy = includeTail ? .longest : .picture
         section.settings.playback = .video
         section.lyrics = lyrics.compactMap { $0.within(start: start, end: end) }
+        section.graphics = visibleGraphics.compactMap { $0.within(start: start, end: end) }
         if let music = soundtrack {
             section.soundtrack?.inPoint = MediaTime(music.inPoint.cmTime + start.cmTime)
         }

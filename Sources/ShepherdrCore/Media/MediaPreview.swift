@@ -4,24 +4,57 @@
 import Darwin
 import Foundation
 
+/// The transparency of a movie. ProRes says whether its colors already carry it.
+public struct MediaAlpha: Sendable {
+    public let straight: Bool
+
+    init(_ track: AVAssetTrack) async throws {
+        guard try await track.load(.mediaCharacteristics).contains(.containsAlphaChannel) else {
+            throw MediaProblem("Its movie has no transparency. Render ProRes 4444 with alpha.")
+        }
+        let mode = try await track.load(.formatDescriptions).first.flatMap {
+            CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_AlphaChannelMode)
+        }
+        straight = mode.map { !CFEqual($0, kCMFormatDescriptionAlphaChannelMode_PremultipliedAlpha) } ?? true
+    }
+}
+
+extension MediaGraphic {
+    /// Check a movie of this project and put it whole on the film.
+    public static func load(_ path: String, in root: URL, at start: MediaTime) async throws -> Self {
+        let url = try await MediaFiles.verified(MediaTake(path: path), in: root)
+        let sha = try await MediaFiles.digest(url)
+        let asset = MediaFiles.avAsset(url)
+        defer { withExtendedLifetime(asset) {} }
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw MediaProblem("\(url.lastPathComponent) has no picture.") }
+        _ = try await MediaAlpha(track)
+        let range = try await track.load(.timeRange)
+        return Self(label: url.deletingPathExtension().lastPathComponent, path: path, sha256: sha, start: start, duration: MediaTime(range.duration))
+    }
+}
+
 /// One audition of a cut. Keep it alive while playing its item. Movies and sound
 /// stay in place. Only stills and missing parts of shots need a private temporary movie.
 @MainActor
 public final class MediaPreview {
-    public nonisolated static let frameDuration = PreviewStill.frameDuration
+    /// One frame of this film.
+    public let frameDuration: CMTime
 
     /// A shot can start between draft frames. Navigating into its cell must never land
     /// in a neighbouring shot. A very short slot may have no sample on the draft grid.
-    public nonisolated static func position(in span: MediaTimeline.Span, near point: MediaTime? = nil) -> MediaTime? {
-        let rate = frameDuration.timescale
-        let first = span.start.cmTime.convertScale(rate, method: .roundTowardPositiveInfinity)
-        let after = span.end.cmTime.convertScale(rate, method: .roundTowardPositiveInfinity)
+    public nonisolated static func position(in span: MediaTimeline.Span, near point: MediaTime? = nil, frame: CMTime = MediaClock.default.cmTime) -> MediaTime? {
+        let first = MediaClock.snap(span.start.cmTime, to: frame, up: true)
+        let after = MediaClock.snap(span.end.cmTime, to: frame, up: true)
         guard first < after else { return nil }
-        let wanted = point?.cmTime.convertScale(rate, method: .roundTowardZero) ?? first
-        return MediaTime(min(max(first, wanted), after - frameDuration))
+        let wanted = point.map { MediaClock.snap($0.cmTime, to: frame) } ?? first
+        return MediaTime(min(max(first, wanted), after - frame))
     }
 
     public let item: AVPlayerItem
+    /// The picture alone, without graphics or captions, to compare. Nil when there is nothing to
+    /// take away. Paused frames, reviews and exports always use the complete one.
+    public let clean: AVVideoComposition?
+    public let complete: AVVideoComposition
     public let duration: MediaTime
     public let warnings: [String]
     private let stillsURL: URL?
@@ -32,11 +65,14 @@ public final class MediaPreview {
     let plan: MediaProject.Cut
     var root: URL { inputs.root }
 
-    private init(item: AVPlayerItem, duration: CMTime, warnings: [String], stillsURL: URL?,
+    private init(item: AVPlayerItem, complete: AVVideoComposition, clean: AVVideoComposition?, frame: CMTime, duration: CMTime, warnings: [String], stillsURL: URL?,
                  slates: [CMTimeRange], bed: (CMTimeRange, CMTime)?, inputs: Inputs, plan: MediaProject.Cut, audioCues: [CMTimeRange]) {
         self.audioCues = audioCues
         self.plan = plan
         self.item = item
+        self.complete = complete
+        self.clean = clean
+        frameDuration = frame
         self.duration = MediaTime(duration)
         self.warnings = warnings
         self.stillsURL = stillsURL
@@ -51,12 +87,12 @@ public final class MediaPreview {
 
     /// A paused render is sampled from the actual composition (including transforms,
     /// holds and slates). Feedback separately identifies the decoded original sample.
-    public func displayFrame(at position: MediaTime) async throws -> CGImage {
+    public func displayFrame(at position: MediaTime, clean showsClean: Bool = false) async throws -> CGImage {
         guard position.isValid, position.cmTime < duration.cmTime, !inputsChanged else {
             throw MediaProblem("The preview frame is no longer available.")
         }
         let generator = AVAssetImageGenerator(asset: item.asset)
-        generator.videoComposition = item.videoComposition
+        generator.videoComposition = showsClean ? clean ?? complete : complete
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         let (image, actual) = try await generator.image(at: position.cmTime)
@@ -93,9 +129,9 @@ public final class MediaPreview {
         let root: URL
         let files: [(path: String, stamp: MediaFiles.Stamp?)]
 
-        init(root: URL, shots: [MediaShot], soundtrack: MediaTake?) {
+        init(root: URL, shots: [MediaShot], soundtrack: MediaTake?, graphics: [MediaGraphic]) {
             self.root = root
-            let paths = Set((shots.map(\.picture) + [soundtrack]).compactMap { $0?.path })
+            let paths = Set((shots.map(\.picture) + [soundtrack]).compactMap { $0?.path } + graphics.map(\.path))
             files = paths.map { ($0, MediaFiles.resolve($0, in: root).flatMap(MediaFiles.Stamp.init)) }
         }
 
@@ -111,10 +147,11 @@ public final class MediaPreview {
     public static func build(root: URL, project: MediaProject) async throws -> MediaPreview {
         try project.validateSettings()
         let shots = project.shots, soundtrack = project.soundtrack
+        let frame = project.settings.frame, lyrics = project.visibleLyrics, graphics = project.visibleGraphics
         try Task.checkCancellation()
         guard root.isFileURL else { throw MediaProblem("Choose a local folder for the preview.") }
         let root = MediaFiles.canonicalRoot(root)
-        let inputs = Inputs(root: root, shots: shots, soundtrack: soundtrack)
+        let inputs = Inputs(root: root, shots: shots, soundtrack: soundtrack, graphics: graphics)
         let composition = AVMutableComposition()
         guard let pictures = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
               let holds = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
@@ -125,15 +162,18 @@ public final class MediaPreview {
         var stills: [PreviewStill] = []
         var audioCues = [CMTimeRange]()
         var edits: [any AVVideoCompositionInstructionProtocol] = []
-        let composite = !project.lyrics.isEmpty || shots.contains { $0.effects?.isEmpty == false }
+        let composite = !lyrics.isEmpty || !graphics.isEmpty || shots.contains { $0.effects?.isEmpty == false }
         let timeline = MediaTimeline(shots)
         var duration = timeline.duration.cmTime
 
+        var plain: [any AVVideoCompositionInstructionProtocol] = []
+        var layers: [MediaInstruction.Layer] = []
+        // Kept in order, and expanded once every graphic is known to open.
+        var pieces: [(range: CMTimeRange, track: CMPersistentTrackID, fit: CGAffineTransform)] = []
+
         func edit(_ range: CMTimeRange, track: AVCompositionTrack, transform: CGAffineTransform = .identity) {
             if composite {
-                let span = timeline.span(at: MediaTime(range.start))
-                edits.append(MediaInstruction(range: range, track: track.trackID, fit: transform,
-                                              span: span, lyrics: project.lyrics, position: project.settings.lyricPosition))
+                pieces.append((range, track.trackID, transform))
                 return
             }
             let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
@@ -250,7 +290,7 @@ public final class MediaPreview {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("shepherdr-\(UUID()).mov")
         if !stills.isEmpty {
             do {
-                let unreadable = try await PreviewStill.write(stills, until: duration, to: url)
+                let unreadable = try await PreviewStill.write(stills, until: duration, frame: frame, to: url)
                 warnings += unreadable.map(\.label)
                 slates += unreadable.map(\.range)
                 let asset = MediaFiles.avAsset(url)
@@ -265,10 +305,30 @@ public final class MediaPreview {
                 throw error
             }
         }
+        if !graphics.isEmpty {
+            layers = try await Self.place(graphics, in: composition, root: root, until: duration, frame: frame, warnings: &warnings)
+        }
+        for piece in pieces {
+            let span = timeline.span(at: MediaTime(piece.range.start))
+            func instruction(_ range: CMTimeRange, _ lyrics: [MediaLyric], _ layers: [MediaInstruction.Layer]) -> MediaInstruction {
+                MediaInstruction(range: range, track: piece.track, fit: piece.fit, span: span, lyrics: lyrics,
+                                 position: project.settings.lyricPosition, layers: layers)
+            }
+            // A stretch only asks for the graphics it shows, so the rest never decode.
+            let stops = layers.flatMap { [$0.graphic.start.cmTime, $0.graphic.end] }
+                .filter { $0 > piece.range.start && $0 < piece.range.end }.sorted()
+            var from = piece.range.start
+            for stop in stops + [piece.range.end] where stop > from {
+                let range = CMTimeRange(start: from, end: stop)
+                edits.append(instruction(range, lyrics, layers.filter { $0.graphic.start.cmTime <= from && $0.graphic.end > from }))
+                from = stop
+            }
+            if !lyrics.isEmpty || !layers.isEmpty { plain.append(instruction(piece.range, [], [])) }
+        }
         for track in [pictures, holds, sound, music] where track.segments.isEmpty { composition.removeTrack(track) }
         let video = AVMutableVideoComposition()
         video.renderSize = PreviewStill.size
-        video.frameDuration = PreviewStill.frameDuration
+        video.frameDuration = frame
         // The intermediate stills track can default to Composite NTSC when a
         // paused frame is decoded, while the 720p MP4 defaults to Rec. 709.
         // Give the player, image generator and exporter the same SDR target.
@@ -277,12 +337,61 @@ public final class MediaPreview {
         video.colorYCbCrMatrix = AVVideoYCbCrMatrix_ITU_R_709_2
         if composite { video.customVideoCompositorClass = MediaCompositor.self }
         video.instructions = edits
+        var clean: AVMutableVideoComposition?
+        if !plain.isEmpty {
+            clean = video.mutableCopy() as? AVMutableVideoComposition
+            clean?.instructions = plain
+        }
         let item = AVPlayerItem(asset: composition)
         item.videoComposition = video
-        let preview = MediaPreview(item: item, duration: duration, warnings: warnings,
+        let preview = MediaPreview(item: item, complete: video, clean: clean, frame: frame, duration: duration, warnings: warnings,
                                    stillsURL: stills.isEmpty ? nil : url, slates: slates, bed: bed, inputs: inputs, plan: project.cut, audioCues: audioCues)
         guard !preview.inputsChanged else { throw MediaProblem("The inputs changed during assembly. Refresh the preview.") }
         return preview
+    }
+
+    /// Graphics that don't meet share a track, so a long film needs few decoders. A graphic that
+    /// can't be used is left out with a warning, and never stops the film.
+    private static func place(_ graphics: [MediaGraphic], in composition: AVMutableComposition, root: URL, until end: CMTime,
+                              frame: CMTime, warnings: inout [String]) async throws -> [MediaInstruction.Layer] {
+        var lanes: [(track: AVMutableCompositionTrack, end: CMTime)] = []
+        var layers: [(order: Int, layer: MediaInstruction.Layer)] = []
+        let inFilm = graphics.enumerated().filter { $0.element.start.cmTime < end }
+        for (order, graphic) in inFilm.sorted(by: { $0.element.start.cmTime < $1.element.start.cmTime }) {
+            try Task.checkCancellation()
+            do {
+                let url = try await MediaFiles.verified(MediaTake(id: graphic.id, path: graphic.path, sha256: graphic.sha256), in: root)
+                let asset = MediaFiles.avAsset(url)
+                defer { withExtendedLifetime(asset) {} }
+                guard let source = try await asset.loadTracks(withMediaType: .video).first else { throw MediaProblem("No readable picture track.") }
+                let alpha = try await MediaAlpha(source)
+                let used = CMTimeRange(start: graphic.inPoint.cmTime, duration: min(graphic.end, end) - graphic.start.cmTime)
+                let start = graphic.start.cmTime
+                let fit = try await fit(source)
+                let index = lanes.firstIndex { $0.end <= start }
+                guard let track = index.map({ lanes[$0].track }) ??
+                        composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                    throw MediaProblem("Cannot create its preview track.")
+                }
+                let played: CMTimeRange
+                do { played = try await insert(used, from: source, into: track, at: start) }
+                catch {
+                    if index == nil { composition.removeTrack(track) }
+                    throw error
+                }
+                if let index { lanes[index].end = played.end } else { lanes.append((track, played.end)) }
+                if played.start > start || played.end < start + used.duration {
+                    warnings.append("Graphic \(graphic.name) has no picture for its whole time.")
+                }
+                // Only the part with frames is asked for. Keyframes keep the clock of the whole graphic.
+                guard let shown = graphic.within(start: .zero, end: MediaTime(played.end)) else { continue }
+                layers.append((order, .init(graphic: shown, track: track.trackID, fit: fit, straight: alpha.straight)))
+            } catch {
+                if Task.isCancelled { throw error }
+                warnings.append("Graphic \(graphic.name) left out · \(error.localizedDescription)")
+            }
+        }
+        return layers.sorted { $0.order < $1.order }.map(\.layer)
     }
 
     /// Keep a track's real presentation offset. Neither a late-starting track nor a short one
@@ -326,7 +435,7 @@ public final class MediaPreview {
         }
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".shepherdr-\(UUID()).mp4")
         defer { try? files.removeItem(at: temporary) }
-        exporter.videoComposition = item.videoComposition
+        exporter.videoComposition = complete
         exporter.timeRange = range
         exporter.metadata = []
         exporter.outputURL = temporary
@@ -342,7 +451,7 @@ public final class MediaPreview {
         guard exporter.status == .completed else { throw exporter.error ?? MediaProblem("Cannot export this cut.") }
         let output = MediaFiles.avAsset(temporary)
         guard let track = try await output.loadTracks(withMediaType: .video).first,
-              try await track.load(.timeRange).end >= range.duration - PreviewStill.frameDuration else {
+              try await track.load(.timeRange).end >= range.duration - frameDuration else {
             throw MediaProblem("The encoded picture ended early. No draft was saved.")
         }
         guard !inputsChanged else { throw MediaProblem("A source changed during export. Refresh and try again.") }

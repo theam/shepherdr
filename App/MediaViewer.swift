@@ -26,11 +26,13 @@ private struct MediaPicture: NSViewRepresentable {
 private struct RenderPosition: Hashable {
     let plan: ObjectIdentifier
     let time: MediaTime
+    let clean: Bool
 }
 
 private struct PausedRender: View {
     let preview: MediaPreview
     let position: MediaTime
+    let clean: Bool
     @ViewState private var image: CGImage?
 
     var body: some View {
@@ -40,7 +42,7 @@ private struct PausedRender: View {
         .task {
             do {
                 try await Task.sleep(for: .milliseconds(90))
-                let frame = try await preview.displayFrame(at: position)
+                let frame = try await preview.displayFrame(at: position, clean: clean)
                 try Task.checkCancellation()
                 image = frame
             } catch {
@@ -92,6 +94,7 @@ struct MediaViewer: View {
     @FocusState private var focused: Bool
     @ViewState private var dragging: MediaRegion?
     @ViewState private var jumping = false
+    @ViewState private var guides = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -181,9 +184,15 @@ struct MediaViewer: View {
         if playback.canInspectCut, let preview = playback.preview {
             // AVPlayerLayer can continue to display its previous sample after a seek.
             // Replace it only with a decoded render at this exact presentation time.
-            PausedRender(preview: preview, position: playback.current)
-                .id(RenderPosition(plan: ObjectIdentifier(preview), time: playback.current))
+            PausedRender(preview: preview, position: playback.current, clean: playback.showsClean)
+                .id(RenderPosition(plan: ObjectIdentifier(preview), time: playback.current, clean: playback.showsClean))
                 .allowsHitTesting(false)
+        }
+        if guides { MediaSafeAreas() }
+        if playback.showsClean, playback.preview?.clean != nil {
+            Text("CLEAN PICTURE").font(Theme.mono(10, .semibold)).foregroundStyle(Theme.amber)
+                .padding(7).background(Theme.background.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing).padding(8).allowsHitTesting(false)
         }
         if let version = studio.previous {
             VStack {
@@ -440,6 +449,7 @@ struct MediaViewer: View {
     @ViewBuilder private var reviewActions: some View {
         if !inspecting { MediaCompareMenu(studio: studio).disabled(!studio.canCompare) }
         if playback.isCut && !inspecting {
+            MediaLayersMenu(studio: studio, playback: playback, guides: $guides)
             Button("ORIGINAL") { studio.showSource() }
                 .buttonStyle(ConsoleButtonStyle()).fixedSize().disabled(!studio.canShowOriginal)
                 .help("Open the full file at this edit position. Cyan marks show the parts used in the cut.")

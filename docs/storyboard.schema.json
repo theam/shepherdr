@@ -13,12 +13,19 @@
         "title": { "type": "string", "pattern": "\\S", "maxLength": 512, "default": "Untitled" },
         "playback": { "enum": ["video", "presentation"], "default": "video" },
         "durationPolicy": { "enum": ["longest", "picture"], "default": "longest" },
-        "lyricPosition": { "$ref": "#/$defs/position", "default": "bottom" }
+        "lyricPosition": { "$ref": "#/$defs/position", "default": "bottom" },
+        "frameDuration": {
+          "description": "One frame of the film. Without it, the film runs at 30 frames per second.",
+          "enum": [{ "value": 1001, "timescale": 24000 }, { "value": 1, "timescale": 24 }, { "value": 1, "timescale": 25 }, { "value": 1001, "timescale": 30000 }, { "value": 1, "timescale": 30 }, { "value": 1, "timescale": 50 }, { "value": 1, "timescale": 60 }]
+        },
+        "showsLyrics": { "type": "boolean", "default": true, "description": "Captions in the film and its export." },
+        "showsGraphics": { "type": "boolean", "default": true, "description": "Graphics in the film and its export." }
       }
     },
     "scenes": { "type": "array", "items": { "$ref": "#/$defs/scene" } },
     "soundtrack": { "$ref": "#/$defs/take", "description": "Audio take starting at master zero." },
     "lyrics": { "type": "array", "items": { "$ref": "#/$defs/line" }, "default": [] },
+    "graphics": { "type": "array", "items": { "$ref": "#/$defs/graphic" }, "maxItems": 500, "description": "Movies with transparency over the cut, on the clock of the film." },
     "reviews": { "type": "array", "items": { "$ref": "#/$defs/review" }, "default": [] }
   },
   "$defs": {
@@ -96,7 +103,8 @@
             "properties": {
               "id": { "$ref": "#/$defs/id" },
               "path": { "$ref": "#/$defs/path" },
-              "lipSync": { "type": "boolean" },
+              "lipSync": { "type": "boolean", "description": "The run was asked for lip sync." },
+              "lipSyncApplied": { "type": "boolean", "description": "Whether the lips of this clip follow the voice, as its maker reported." },
               "generation": { "$ref": "#/$defs/generation" }
             }
           }
@@ -132,6 +140,10 @@
           "maxProperties": 32,
           "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 256 }
         },
+        "base": { "$ref": "#/$defs/input", "description": "The clip or picture the run starts from." },
+        "voice": { "$ref": "#/$defs/input", "description": "The voice the lips follow." },
+        "process": { "$ref": "#/$defs/id", "description": "One per run and charge. The parts of a divided scene share it." },
+        "offset": { "$ref": "#/$defs/time", "description": "Where this scene starts in the clip of its run." },
         "sent": { "type": "string", "description": "When the approved run went to the agent. ISO 8601." },
         "done": { "type": "string", "description": "When the agent put the result in the scene." },
         "problem": { "type": "string", "description": "Why the run failed." }
@@ -156,8 +168,80 @@
         "id": { "$ref": "#/$defs/id" },
         "start": { "$ref": "#/$defs/time" },
         "duration": { "$ref": "#/$defs/duration" },
-        "text": { "type": "string", "pattern": "\\S", "maxLength": 2048 }
+        "text": { "type": "string", "pattern": "\\S", "maxLength": 2048 },
+        "position": { "$ref": "#/$defs/position", "description": "Where this line goes, if not with the others." },
+        "words": {
+          "type": "array",
+          "description": "Words of the line, in order, that light up at their moment. Times count from the start of the line.",
+          "items": {
+            "type": "object",
+            "required": ["text", "start", "duration"],
+            "properties": {
+              "text": { "type": "string", "minLength": 1, "maxLength": 256 },
+              "start": { "$ref": "#/$defs/time" },
+              "duration": { "$ref": "#/$defs/duration" }
+            }
+          }
+        }
       }
+    },
+    "offset": {
+      "type": "object",
+      "description": "A time that can be negative.",
+      "required": ["value", "timescale"],
+      "properties": { "value": { "type": "integer" }, "timescale": { "type": "integer", "minimum": 1, "maximum": 2147483647 } }
+    },
+    "graphic": {
+      "type": "object",
+      "required": ["id", "path", "start", "duration"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "label": { "type": "string", "maxLength": 512 },
+        "path": { "$ref": "#/$defs/path", "description": "A ProRes 4444 movie with straight alpha. Its sound is ignored." },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "start": { "$ref": "#/$defs/time", "description": "On the film. With an anchor, the last place it had." },
+        "duration": { "$ref": "#/$defs/duration", "description": "The end is exclusive." },
+        "inPoint": { "$ref": "#/$defs/time", "description": "Where the movie starts being used." },
+        "layer": { "type": "integer", "minimum": -1000, "maximum": 1000, "default": 0, "description": "Higher goes on top." },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
+        "hidden": { "type": "boolean", "default": false },
+        "anchor": {
+          "type": "object",
+          "description": "The line or scene it moves with when the cut changes.",
+          "required": ["kind", "id", "offset"],
+          "properties": { "kind": { "enum": ["lyric", "scene"] }, "id": { "$ref": "#/$defs/id" }, "offset": { "$ref": "#/$defs/offset" } }
+        },
+        "keyframes": {
+          "type": "array",
+          "maxItems": 1000,
+          "description": "Values are linear between marks, and at counts from the start of the graphic. Numbers only: nothing here is ever run.",
+          "items": {
+            "type": "object",
+            "required": ["at"],
+            "properties": {
+              "at": { "$ref": "#/$defs/time" },
+              "opacity": { "type": "number", "minimum": 0, "maximum": 1 },
+              "x": { "type": "number", "minimum": -2, "maximum": 2 },
+              "y": { "type": "number", "minimum": -2, "maximum": 2 },
+              "scale": { "type": "number", "minimum": 0, "maximum": 10 }
+            }
+          }
+        },
+        "versions": {
+          "type": "array",
+          "description": "Earlier movies, newest first.",
+          "items": {
+            "type": "object",
+            "required": ["id", "path"],
+            "properties": { "id": { "$ref": "#/$defs/id" }, "path": { "$ref": "#/$defs/path" }, "sha256": { "$ref": "#/$defs/digest" }, "inPoint": { "$ref": "#/$defs/time" }, "created": { "type": "string" } }
+          }
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "required": ["path"],
+      "properties": { "path": { "$ref": "#/$defs/path" }, "sha256": { "$ref": "#/$defs/digest" }, "inPoint": { "$ref": "#/$defs/time" } }
     },
     "review": {
       "type": "object",
@@ -219,6 +303,7 @@
           "properties": {
             "card": { "type": "string", "maxLength": 2048 },
             "effects": { "$ref": "#/$defs/effects" },
+            "graphics": { "type": "array", "items": { "$ref": "#/$defs/id" }, "description": "Graphics on the frame, from the bottom to the top." },
             "lyric": { "$ref": "#/$defs/line" },
             "position": { "$ref": "#/$defs/position" }
           }

@@ -8,10 +8,12 @@ import json
 import os
 import re
 import stat
+import struct
 import sys
 import time
 import unicodedata
 import uuid
+from fractions import Fraction
 
 
 VIDEO = set("mov mp4 m4v webm mkv avi mpg mpeg mxf 3gp".split())
@@ -261,6 +263,44 @@ def seconds(value):
     return None if value is None else round(value["value"] / value["timescale"], 6)
 
 
+def exact(value):
+    return Fraction(value["value"], value["timescale"])
+
+
+def stored(value):
+    if value.denominator > 2147483647 or abs(value) > 86400:
+        raise ValueError("Use a time of up to 24 hours, such as 42.5, 1013/24 or 1013f.")
+    return dict(value=value.numerator, timescale=value.denominator)
+
+
+def frame_length(board):
+    """How long one frame of the film lasts. The draft plays at 30 unless the storyboard says otherwise."""
+    value = (board.get("settings") or {}).get("frameDuration")
+    return exact(value) if value else Fraction(1, 30)
+
+
+def clock(board, text):
+    """42.5 or 1013/24 seconds, or 1013f for a frame of the film. Exact, never rounded."""
+    text = text.strip()
+    try:
+        result = int(text[:-1]) * frame_length(board) if text.endswith("f") else Fraction(text)
+    except (ValueError, ZeroDivisionError):
+        raise ValueError(f"Write {text} as seconds (42.5 or 1013/24) or as a frame of the film (1013f).")
+    if not 0 <= result <= 86400:
+        raise ValueError(f"{text} is outside the 24 hours of a film.")
+    return result
+
+
+def span(board, text):
+    first, mark, last = text.partition("-")
+    if not mark:
+        raise ValueError(f"Write {text} as START-END. The end is exclusive.")
+    start, end = clock(board, first), clock(board, last)
+    if start >= end:
+        raise ValueError(f"{text} ends before it starts.")
+    return start, end
+
+
 def compact(items):
     return {key: value for key, value in items.items() if value not in (None, [], "", {})}
 
@@ -341,7 +381,7 @@ def show_batch(args):
     for item in batch["preparations"]:
         preparations.append(dict(terms(item), number=item["scene"], state=state(running(preparation(item)))))
     for item in batch["generations"]:
-        shot = shots.get(item["sceneID"])
+        shot = shots.get(item["sceneID"]) or next((s for s in shots.values() if under_way(s) and item["sceneID"] in (s.get("ancestors") or [])), None)
         # Only a run that is certainly unfinished is open: repeating one costs money.
         answers = [task["id"] for task in item["reviews"]]
         ready = shot is not None and running(shot.get("generation")) and any(current(name) and stage(notes[name]) == "sent" for name in answers)
@@ -455,6 +495,46 @@ def put_take(shot, path, label, start, select=True):
         keep_version(shot)
         shot["selectedID"] = take["id"]
     takes.append(take)
+    return take
+
+
+def finish_run(shot):
+    """Keep the clip of a finished run made before clips had their own record, so another run
+    doesn't erase how it was made."""
+    run = shot.get("generation") or {}
+    clips = shot.get("generations") or []
+    if run.get("sent") is None or run.get("done") is None or any(clip["generation"].get("sent") == run["sent"] for clip in clips):
+        return
+    known = {clip["path"] for clip in clips}
+    takes = [take for take in shot.get("takes") or [] if take["path"] not in known]
+    named = [take for take in takes if take.get("label") and take["label"] in (run.get("model"), run["provider"])]
+    chosen = [take for take in takes if take.get("id", take["path"]) == shot.get("selectedID")]
+    take = (named[-1:] or chosen or [None])[0]
+    if take:
+        made = dict(id=str(uuid.uuid4()).upper(), path=take["path"], generation=run)
+        if shot.get("lipSync") is not None:
+            made["lipSync"] = shot["lipSync"]
+        shot["generations"] = [made] + clips
+
+
+def sharing(board, shot):
+    """The scenes that wait for the same clip: one run, one charge, even after dividing the scene."""
+    process = (shot.get("generation") or {}).get("process")
+    return [other for other in board.get("scenes", []) if other is shot or process and under_way(other) and other["generation"].get("process") == process]
+
+
+def find_run(board, name):
+    try:
+        shot = find_scene(board, name)
+    except ValueError:
+        # The scene was divided, or the agent names the process.
+        low = name.lower()
+        parts = [s for s in board.get("scenes", []) if under_way(s) and (
+            s["generation"].get("process") == name or name in (s.get("ancestors") or []) or (s.get("splitBase") or "").lower() == low)]
+        if not parts or len({s["generation"].get("process") for s in parts}) != 1:
+            raise
+        shot = parts[0]
+    return shot
 
 
 def add_take(args):
@@ -501,24 +581,35 @@ def generated(args):
         raise ValueError("Write a message of at most 16 KiB.")
 
     def edit(board):
-        shot = find_scene(board, args.scene)
-        run = shot.get("generation")
+        shot = find_run(board, args.scene)
         if not under_way(shot):
             raise ValueError(f"No approved run is waiting for {code(shot)}.")
-        if path:
-            put_take(shot, path, args.label or run.get("model") or run["provider"], 0)
-            run["done"] = now()
-            made = dict(id=str(uuid.uuid4()).upper(), path=path, generation=dict(run))
-            if shot.get("lipSync") is not None:
-                made["lipSync"] = shot["lipSync"]
-            shot["generations"] = [made] + (shot.get("generations") or [])
-        else:
-            run["problem"] = text
-        for task in generation_tasks(board, shot):
+        scenes, when, clip = sharing(board, shot), now(), str(uuid.uuid4()).upper()
+        for part in scenes:
+            run = part["generation"]
+            if not path:
+                run["problem"] = text
+                continue
+            take = put_take(part, path, args.label or run.get("model") or run["provider"], 0)
+            if run.get("offset") and path.rpartition(".")[2].lower() not in STILL:
+                take["inPoint"] = run["offset"]
+            run["done"] = when
+            made = dict(id=clip, path=path, generation=dict(run))
+            if part.get("lipSync") is not None:
+                made["lipSync"] = part["lipSync"]
+            if args.lip_sync:
+                made["lipSyncApplied"] = args.lip_sync == "applied"
+            part["generations"] = [made] + (part.get("generations") or [])
+        tasks = []
+        for part in scenes:
+            tasks += [task for task in generation_tasks(board, part) if task not in tasks]
+        for task in tasks:
             hand_back(board, task, "done" if path else "blocked", text)
-        return code(shot)
+        return " and ".join(code(part) for part in scenes), len(scenes) > 1
 
-    print(update(edit) + (" has a new take in the cut. The director accepts or returns it in Shepherdr." if path else " marked as failed. Don't retry without a new approval."))
+    names, several = update(edit)
+    print(names + ((" have" if several else " has") + " a new take in the cut. The director accepts or returns it in Shepherdr." if path
+                   else " marked as failed. Don't retry without a new approval."))
 
 
 def plain(value):
@@ -541,6 +632,18 @@ def set_method(args):
             raise ValueError("Write each option as --option ID=VALUE. An empty value removes it.")
         chosen[plain(key)] = plain(value) if value.strip() else None
 
+    inputs = {}
+    for name, kinds in (("base", VIDEO | STILL), ("voice", AUDIO | VIDEO)):
+        file, start = getattr(args, name), getattr(args, name + "_start")
+        if file is None:
+            if start is not None:
+                raise ValueError(f"Give --{name} together with --{name}-start.")
+        elif not file:
+            inputs[name] = None
+        else:
+            file = media_path(file, kinds)
+            inputs[name] = (dict(path=file, sha256=digest(file)), start or "0")
+
     reason = (args.message or "").strip()
     if bool(args.review) != bool(reason):
         raise ValueError("Give --review and --message together: the review this run answers, and why it needs one.")
@@ -553,11 +656,12 @@ def set_method(args):
         if under_way(shot):
             raise ValueError(f"A run for {code(shot)} is already under way.")
         if run.get("sent") is not None:
-            # That one is over and its clip is in generations. This is another proposal.
-            run = {key: value for key, value in run.items() if key not in ("sent", "done", "problem")}
+            # That one is over and its clip stays in generations. This is another proposal.
+            finish_run(shot)
+            run = {key: value for key, value in run.items() if key not in ("sent", "done", "problem", "process", "offset")}
         fields = {key: getattr(args, key) for key in ("provider", "model", "prompt", "estimate") if getattr(args, key) is not None}
         if fields.get("provider") not in (None, run.get("provider")):
-            run = {key: run[key] for key in ("prompt",) if key in run}
+            run = {key: run[key] for key in ("prompt", "base", "voice") if key in run}
         elif fields.get("model") not in (None, run.get("model")):
             run.pop("estimate", None)
             run.pop("options", None)
@@ -572,6 +676,10 @@ def set_method(args):
         if options:
             run["options"] = options
         run.update(fields)
+        for name, given in inputs.items():
+            run.pop(name, None)
+            if given:
+                run[name] = dict(given[0], inPoint=stored(clock(board, given[1])))
         if not run and args.lip_sync:
             return code(shot)
         if not run.get("provider"):
@@ -588,6 +696,382 @@ def set_method(args):
         return code(shot)
 
     print("Proposed for " + update(edit) + ". Only the director can approve the run, in Shepherdr.")
+
+
+def split_scene(args):
+    """The same record as Split in Shepherdr, and each part can also leave out some of the scene."""
+    def edit(board):
+        shot = find_scene(board, args.scene)
+        length = exact(shot["duration"])
+        parts = [span(board, text) for text in args.ranges]
+        if len(parts) < 2 or any(a[1] > b[0] for a, b in zip(parts, parts[1:])) or parts[-1][1] > length:
+            raise ValueError(f"Give two or more ranges in order, inside the {float(length):g} seconds of {code(shot)}.")
+        scenes = board["scenes"]
+        place = scenes.index(shot)
+        if not shot.get("number") and re.fullmatch(r"[0-9a-fA-F-]{36}", shot["id"]):
+            raise ValueError("Give this scene a number first, such as s02.")
+        base = shot.get("splitBase") or code(shot).lower()
+        lineage = (shot.get("ancestors") or []) + [shot["id"]]
+        keep_version(shot)
+        run = shot.get("generation")
+        if under_way(shot):
+            # Still one run and one charge: every part waits for the same clip.
+            run.setdefault("process", str(uuid.uuid4()).upper())
+        made = []
+        for start, end in parts:
+            part = json.loads(json.dumps(shot))
+            part.update(id=str(uuid.uuid4()).upper(), ancestors=lineage, splitBase=base, duration=stored(end - start))
+            part.pop("preparation", None)
+            effects = [e for e in part.get("effects") or [] if not (e == "fadeIn" and start > 0) and not (e == "fadeOut" and end < length)]
+            if part.get("effects") is not None:
+                part["effects"] = effects
+            if end < length:
+                part["advance"] = "auto"
+            for take in part.get("takes") or []:
+                if take["path"].rpartition(".")[2].lower() not in STILL:
+                    take["inPoint"] = stored((exact(take["inPoint"]) if take.get("inPoint") else 0) + start)
+            if under_way(part):
+                old = part["generation"].get("offset")
+                part["generation"]["offset"] = stored((exact(old) if old else 0) + start)
+            elif made and run and run.get("sent") is None:
+                # Approving a copy of the same proposal would pay for it twice.
+                part.pop("generation", None)
+            made.append(part)
+        scenes[place:place + 1] = made
+        # Siblings take new letters in order. Other scenes keep their numbers.
+        family = [s for s in scenes if (s.get("ancestors") or [None])[0] == lineage[0]]
+        taken = {code(s).lower() for s in scenes if s not in family}
+        n = 0
+        for part in family:
+            while True:
+                n, rest, name = n + 1, n + 1, ""
+                while rest:
+                    rest, letter = divmod(rest - 1, 26)
+                    name = chr(97 + letter) + name
+                if (base + name).lower() not in taken:
+                    break
+            part["number"] = base + name
+        return code(shot), ", ".join(code(part) for part in made)
+
+    print("%s is now %s." % update(edit))
+
+
+RATES = {"23.976": (1001, 24000), "24": (1, 24), "25": (1, 25), "29.97": (1001, 30000), "30": (1, 30), "50": (1, 50), "60": (1, 60)}
+
+
+def set_rate(args):
+    def edit(board):
+        value, scale = RATES[args.rate]
+        board.setdefault("settings", {})["frameDuration"] = dict(value=value, timescale=scale)
+
+    update(edit)
+    print(f"The film plays and exports at {args.rate} frames per second.")
+
+
+def atoms(data, start=0, end=None):
+    end = len(data) if end is None else end
+    while end - start >= 8:
+        size, kind = struct.unpack_from(">I4s", data, start)
+        head = 8
+        if size == 1 and end - start >= 16:
+            size, head = struct.unpack_from(">Q", data, start + 8)[0], 16
+        size = size or end - start
+        if size < head or size > end - start:
+            raise ValueError("damaged")
+        yield kind, start + head, start + size
+        start += size
+
+
+def inside(data, area, *names):
+    for name in names:
+        area = next(((a, b) for kind, a, b in atoms(data, *area) if kind == name), None)
+        if area is None:
+            raise ValueError("incomplete")
+    return area
+
+
+def inspect_movie(path):
+    """What a QuickTime movie says about itself. Reads its header only and runs nothing."""
+    with open(path, "rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        place, data = 0, None
+        while data is None and size - place >= 8:
+            stream.seek(place)
+            head = stream.read(16)
+            length, kind = struct.unpack_from(">I4s", head)
+            if length == 1 and len(head) == 16:
+                length = struct.unpack_from(">Q", head, 8)[0]
+            length = length or size - place
+            if length < 8 or place + length > size:
+                raise ValueError("damaged")
+            if kind == b"moov":
+                if length > 64 * 1024 * 1024:
+                    raise ValueError("too large")
+                stream.seek(place)
+                data = stream.read(length)
+            place += length
+    if data is None:
+        raise ValueError("incomplete")
+    pictures, sounds = [], 0
+    for kind, start, end in list(atoms(data, *inside(data, (0, len(data)), b"moov"))):
+        if kind != b"trak":
+            continue
+        media = inside(data, (start, end), b"mdia")
+        handler = inside(data, media, b"hdlr")[0]
+        track = data[handler + 8:handler + 12]
+        sounds += track == b"soun"
+        if track != b"vide":
+            continue
+        header = inside(data, media, b"mdhd")[0]
+        scale, length = struct.unpack_from(">IQ", data, header + 20) if data[header] == 1 else struct.unpack_from(">II", data, header + 12)
+        table = inside(data, media, b"minf", b"stbl")
+        entry = inside(data, table, b"stsd")[0] + 8
+        times = inside(data, table, b"stts")[0]
+        count = struct.unpack_from(">I", data, times + 4)[0]
+        runs = [struct.unpack_from(">II", data, times + 8 + 8 * i) for i in range(count)]
+        width, height = struct.unpack_from(">HH", data, entry + 32)
+        pictures.append(dict(codec=data[entry + 4:entry + 8].decode("latin-1"), width=width, height=height,
+                             depth=struct.unpack_from(">H", data, entry + 82)[0], length=Fraction(length, scale),
+                             frames=sum(n for n, _ in runs), even=len({d for _, d in runs[:-1]} | {d for n, d in runs[-1:] if n > 1}) <= 1,
+                             frame=Fraction(runs[0][1], scale) if runs else None))
+    return pictures, sounds
+
+
+def check_movie(path):
+    """A graphic is a local ProRes 4444 movie with transparency and no sound."""
+    try:
+        pictures, sounds = inspect_movie(path)
+    except (ValueError, struct.error, ZeroDivisionError):
+        raise ValueError(f"{path} isn't a complete QuickTime movie.")
+    if len(pictures) != 1 or pictures[0]["codec"] not in ("ap4h", "ap4x"):
+        raise ValueError(f"{path} isn't one ProRes 4444 track. Render it as ProRes 4444 with straight alpha.")
+    movie = pictures[0]
+    if movie["depth"] != 32:
+        raise ValueError(f"{path} has no transparency. Render ProRes 4444 with alpha, such as pixel format yuva444p10le.")
+    if sounds:
+        raise ValueError(f"{path} has sound. Render the graphic without audio.")
+    if movie["length"] <= 0 or not movie["frames"]:
+        raise ValueError(f"{path} has no frames.")
+    return movie
+
+
+def about_movie(board, movie):
+    frame, notes = frame_length(board), []
+    if not movie["even"] or movie["frame"] != frame:
+        notes.append(f"Its frames don't match the {float(1 / frame):.5g} of the film, so some repeat or drop.")
+    if movie["width"] * 9 != movie["height"] * 16:
+        notes.append("It isn't 16:9. It keeps its proportions, centered.")
+    return compact(dict(codec=movie["codec"], width=movie["width"], height=movie["height"], frames=movie["frames"],
+                        framesPerSecond=round(float(1 / movie["frame"]), 3) if movie["frame"] else None,
+                        seconds=round(float(movie["length"]), 6), notes=notes))
+
+
+def check_graphic(args):
+    board, _ = load()
+    path = media_path(args.path, {"mov"})
+    print(json.dumps(dict(path=path, sha256=digest(path), **about_movie(board, check_movie(path))), indent=2, ensure_ascii=False))
+
+
+def origin(board, anchor):
+    if anchor["kind"] == "lyric":
+        return next((exact(line["start"]) for line in board.get("lyrics") or [] if line["id"] == anchor["id"]), None)
+    start, part = Fraction(0), None
+    for shot in board.get("scenes", []):
+        if shot["id"] == anchor["id"]:
+            return start
+        if part is None and anchor["id"] in (shot.get("ancestors") or []):
+            part = start
+        start += exact(shot["duration"])
+    return part
+
+
+def placed(board, item):
+    anchor = item.get("anchor")
+    start = origin(board, anchor) if anchor else None
+    return exact(item["start"]) if start is None else start + exact(anchor["offset"])
+
+
+def show_graphics(args):
+    board, _ = load()
+    frame, settings = frame_length(board), board.get("settings") or {}
+    film = sum((exact(s["duration"]) for s in board.get("scenes", [])), Fraction(0))
+    items = []
+    for item in sorted(board.get("graphics") or [], key=lambda g: g.get("layer") or 0):
+        start, notes, movie = placed(board, item), [], None
+        end = start + exact(item["duration"])
+        try:
+            path = media_path(item["path"], VIDEO)
+            if item.get("sha256") and digest(path) != item["sha256"]:
+                raise ValueError(f"{path} changed after it was registered.")
+            movie = check_movie(path)
+        except FileNotFoundError:
+            notes.append("Its file is missing, so the film leaves it out.")
+        except (OSError, ValueError) as error:
+            notes.append(str(error))
+        if movie:
+            notes += about_movie(board, movie).get("notes", [])
+            if exact(item["inPoint"]) + exact(item["duration"]) > movie["length"] if item.get("inPoint") else exact(item["duration"]) > movie["length"]:
+                notes.append("Its movie ends earlier.")
+        anchor = item.get("anchor")
+        if anchor and origin(board, anchor) is None:
+            notes.append(f"The {'line' if anchor['kind'] == 'lyric' else 'scene'} it followed is gone. It stays where it was.")
+        if end > film:
+            notes.append("It goes on after the last scene.")
+        items.append(compact(dict(
+            id=item["id"], label=item.get("label"), path=item["path"], startFrame=round(float(start / frame), 3), endFrame=round(float(end / frame), 3),
+            start=round(float(start), 6), end=round(float(end), 6), inPoint=seconds(item.get("inPoint")), layer=item.get("layer") or None,
+            opacity=item.get("opacity"), hidden=item.get("hidden") or None, anchor=f"{anchor['kind']}:{anchor['id']}" if anchor else None,
+            keyframes=len(item.get("keyframes") or []) or None, versions=[v["path"] for v in item.get("versions") or []], notes=notes)))
+    print(json.dumps(dict(framesPerSecond=round(float(1 / frame), 3), showsGraphics=settings.get("showsGraphics") is not False,
+                          showsLyrics=settings.get("showsLyrics") is not False, graphics=items), indent=2, ensure_ascii=False))
+
+
+def read_keyframes(board, text):
+    items = json.loads(sys.stdin.read(1024 * 1024) if text == "-" else text)
+    limits = dict(opacity=(0, 1), x=(-2, 2), y=(-2, 2), scale=(0, 10))
+    result = []
+    if not isinstance(items, list) or len(items) > 1000:
+        raise ValueError('Give keyframes as [{"at":"0","opacity":0},{"at":"6f","opacity":1}].')
+    for item in items:
+        if not isinstance(item, dict) or "at" not in item or set(item) - set(limits) - {"at"}:
+            raise ValueError("A keyframe has at, and any of opacity, x, y and scale.")
+        mark = dict(at=stored(clock(board, str(item["at"]))))
+        for key, (low, high) in limits.items():
+            if key in item:
+                if isinstance(item[key], bool) or not isinstance(item[key], (int, float)) or not low <= item[key] <= high:
+                    raise ValueError(f"{key} goes from {low} to {high}.")
+                mark[key] = item[key]
+        result.append(mark)
+    return result
+
+
+def set_graphic(args):
+    path = media_path(args.path, {"mov"}) if args.path else None
+    movie, sha = (check_movie(path), digest(path)) if path else (None, None)
+    if not args.id.isprintable() or not args.id.strip() or len(args.id.encode("utf-8")) > 256:
+        raise ValueError("Give the graphic a short ID. Use the same one to replace its movie.")
+    if args.opacity is not None and not 0 <= args.opacity <= 1:
+        raise ValueError("--opacity goes from 0 to 1.")
+    if args.layer is not None and not -1000 <= args.layer <= 1000:
+        raise ValueError("--layer goes from -1000 to 1000.")
+    if args.end and args.duration:
+        raise ValueError("Give --end or --duration, not both.")
+
+    def edit(board):
+        items = board.setdefault("graphics", [])
+        item = next((g for g in items if g["id"] == args.id), None)
+        if args.remove:
+            if item is None:
+                raise ValueError(f"No graphic with the ID {args.id}.")
+            items.remove(item)
+            if not items:
+                board.pop("graphics")
+            return "Removed " + args.id + ". Its files are still there."
+        fresh = item is None
+        if fresh:
+            if not path:
+                raise ValueError(f"No graphic with the ID {args.id}. Give its movie to register it.")
+            item = dict(id=args.id, label="", path=path, inPoint=stored(Fraction(0)), layer=0, opacity=1)
+            items.append(item)
+        elif path and (path != item["path"] or sha != item.get("sha256")):
+            if path == item["path"] and item.get("sha256"):
+                raise ValueError(f"{path} replaced the version in use. Render each version to a new file, so the director can go back.")
+            old = compact(dict(id=str(uuid.uuid4()).upper(), path=item["path"], sha256=item.get("sha256"), inPoint=item.get("inPoint"), created=now()))
+            if path != item["path"]:
+                item["versions"] = [old] + (item.get("versions") or [])
+        if path:
+            item.update(path=path, sha256=sha)
+
+        start = Fraction(0) if fresh else placed(board, item)
+        if args.anchor == "none":
+            item.pop("anchor", None)
+        elif args.anchor:
+            kind, _, target = args.anchor.partition(":")
+            if kind not in ("lyric", "scene") or not target:
+                raise ValueError("Write the anchor as lyric:ID, scene:ID or none.")
+            if kind == "scene":
+                target = find_scene(board, target)["id"]
+            item["anchor"] = dict(kind=kind, id=target, offset=stored(Fraction(0)))
+            first = origin(board, item["anchor"])
+            if first is None:
+                raise ValueError(f"No lyric with the ID {target}.")
+            if fresh:
+                start = first
+        if args.start:
+            start = clock(board, args.start)
+        if args.start_in_file:
+            item["inPoint"] = stored(clock(board, args.start_in_file))
+        skipped = exact(item["inPoint"]) if item.get("inPoint") else Fraction(0)
+        if args.end:
+            item["duration"] = stored(clock(board, args.end) - start)
+        elif args.duration:
+            item["duration"] = stored(clock(board, args.duration))
+        elif fresh:
+            item["duration"] = stored(movie["length"] - skipped)
+        if exact(item["duration"]) <= 0:
+            raise ValueError("It ends before it starts. The end is exclusive.")
+        used = movie or (check_movie(media_path(item["path"], {"mov"})) if args.end or args.duration or args.start_in_file else None)
+        if used and skipped + exact(item["duration"]) > used["length"]:
+            raise ValueError(f"{item['path']} lasts {float(used['length']):g} seconds and this needs {float(skipped + exact(item['duration'])):g}.")
+        if item.get("anchor"):
+            first = origin(board, item["anchor"])
+            if first is not None:
+                item["anchor"]["offset"] = stored(start - first)
+        item["start"] = stored(max(start, Fraction(0)))
+        for key in ("label", "layer", "opacity"):
+            if getattr(args, key) is not None:
+                item[key] = getattr(args, key)
+        if args.hide or args.show:
+            item["hidden"] = args.hide
+        if args.keyframes is not None:
+            marks = read_keyframes(board, args.keyframes)
+            item.pop("keyframes", None)
+            if marks:
+                item["keyframes"] = marks
+        frame = frame_length(board)
+        return (f"{args.id} goes from frame {float(start / frame):g} up to {float((start + exact(item['duration'])) / frame):g}, exclusive. "
+                "It changes no take, approval or run, and spends nothing.")
+
+    print(update(edit))
+
+
+def set_words(args):
+    def edit(board):
+        line = next((item for item in board.get("lyrics") or [] if item["id"] == args.line), None)
+        if line is None:
+            raise ValueError(f"No lyric with the ID {args.line}.")
+        start, length = exact(line["start"]), exact(line["duration"])
+        words = []
+        for item in args.words:
+            text, _, times = item.rpartition("=")
+            if not text.strip():
+                raise ValueError("Write each word as WORD=START-END, on the clock of the film.")
+            first, last = span(board, times)
+            if first < start or last > start + length:
+                raise ValueError(f"{text} lights up outside its line.")
+            words.append(dict(text=text.strip(), start=stored(first - start), duration=stored(last - first)))
+
+        def plain(word):
+            return re.sub(r"^\W+|\W+$", "", word).lower()
+
+        tokens, place = [plain(word) for word in line["text"].split()], 0
+        for word in words:
+            if plain(word["text"]) not in tokens[place:]:
+                raise ValueError(f"{word['text']} isn't in the line, or comes earlier. Give the words in order: {line['text']}")
+            place = tokens.index(plain(word["text"]), place) + 1
+        if words or args.clear:
+            line.pop("words", None)
+            if words:
+                line["words"] = words
+        if args.position:
+            line.pop("position", None)
+            if args.position != "default":
+                line["position"] = args.position
+        return line["text"]
+
+    if not args.words and not args.clear and not args.position:
+        raise ValueError("Give words, --clear or --position.")
+    print("Saved: " + update(edit))
 
 
 def prepared(args):
@@ -710,6 +1194,7 @@ def work():
     sub.add_argument("--label")
     sub.add_argument("--message", metavar="TEXT", help="What the director should know about the clip")
     sub.add_argument("--failed", metavar="WHY")
+    sub.add_argument("--lip-sync", choices=("applied", "not-applied"), help="Whether the lips of this clip already follow the voice")
     sub = action("method", set_method, "Propose how to generate a scene. It never approves spending.")
     sub.add_argument("scene")
     for name in ("provider", "model", "prompt", "estimate"):
@@ -718,6 +1203,38 @@ def work():
     sub.add_argument("--review", action="append", default=[], metavar="ID", help="A review that needs this new run. Hands it back for approval. Repeat it")
     sub.add_argument("--message", metavar="TEXT", help="With --review: why it needs a new run and what changes")
     sub.add_argument("--lip-sync", choices=("on", "off"), help="Whether lips must follow a voice in this scene")
+    for name, text in (("base", "The clip or picture it starts from"), ("voice", "The voice the lips follow")):
+        sub.add_argument("--" + name, metavar="FILE", help=text + ". An empty value removes it")
+        sub.add_argument(f"--{name}-start", metavar="TIME", help=f"Where that file starts being used, such as 9f or 0.375")
+    sub = action("split", split_scene, "Divide a scene. A run under way stays one: its clip fills every part.")
+    sub.add_argument("scene")
+    sub.add_argument("ranges", nargs="+", metavar="START-END", help="Inside the scene, end exclusive: 9f-74f 74f-159f")
+    sub = action("fps", set_rate, "Set the frame rate of the film.")
+    sub.add_argument("rate", choices=list(RATES))
+    action("graphics", show_graphics, "Print the graphics over the film as JSON, with what is wrong in each.")
+    sub = action("check-graphic", check_graphic, "Check that a movie can go over the film. Changes nothing.")
+    sub.add_argument("path")
+    sub = action("graphic", set_graphic, "Register or change a graphic over the film. It never touches takes, approvals or runs.")
+    sub.add_argument("id", metavar="ID", help="A name that stays the same in every version")
+    sub.add_argument("path", nargs="?", metavar="FILE", help="A ProRes 4444 movie with straight alpha and no sound")
+    sub.add_argument("--start", metavar="TIME", help="On the film: 42.5, 1013/24 or 1013f")
+    sub.add_argument("--end", metavar="TIME", help="On the film, exclusive")
+    sub.add_argument("--duration", metavar="TIME")
+    sub.add_argument("--start-in-file", metavar="TIME", help="Where the movie starts being used")
+    sub.add_argument("--layer", type=int, help="Higher goes on top")
+    sub.add_argument("--opacity", type=float)
+    sub.add_argument("--anchor", metavar="lyric:ID|scene:ID|none", help="Follow a line or a scene when the cut changes")
+    sub.add_argument("--keyframes", metavar="JSON", help='[{"at":"0","opacity":0},{"at":"6f","opacity":1}], from the start of the graphic. - reads standard input')
+    sub.add_argument("--label")
+    group = sub.add_mutually_exclusive_group()
+    group.add_argument("--hide", action="store_true")
+    group.add_argument("--show", action="store_true")
+    group.add_argument("--remove", action="store_true", help="Take it off the film. The files stay")
+    sub = action("words", set_words, "Light up words of a lyric at their moment, without moving the line.")
+    sub.add_argument("line", metavar="LINE-ID")
+    sub.add_argument("words", nargs="*", metavar="WORD=START-END", help="On the clock of the film")
+    sub.add_argument("--clear", action="store_true")
+    sub.add_argument("--position", choices=("top", "center", "bottom", "default"), help="Where this line goes, such as away from a mouth")
     sub = action("prepared", prepared, "Report that a scene is ready to approve. Generates nothing.")
     sub.add_argument("scene")
     sub.add_argument("--message", metavar="TEXT")
@@ -731,7 +1248,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] not in ("new", "import", "-h", "--help") and not sys.argv[1].startswith("-"):
         return work()
     parser = argparse.ArgumentParser(prog="shepherdr storyboard", description=__doc__, allow_abbrev=False,
-                                     epilog="Also: batch, reviews, done, blocked, take, asset, generated, method, prepared, providers. Each has --help.")
+                                     epilog="Also: batch, reviews, done, blocked, take, asset, generated, method, prepared, providers, split, fps, graphics, check-graphic, graphic, words. Each has --help.")
     parser.add_argument("action", choices=("new", "import"))
     parser.add_argument("--title", help="Production title (defaults to the current folder's name)")
     parser.add_argument("--presentation", action="store_true", help="Wait for manual advances between scenes")
